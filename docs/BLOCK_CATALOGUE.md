@@ -36,14 +36,14 @@ Every block type in the game, generated from `src/blocks.js`. Mirrors, portals a
 | 30 | Nova Splitter | Splitter | 4 | 650 | Births 10 balls in a radial burst. |
 | 31 | Mirror \\ | Reflector | ∞ (utility) | — | Indestructible \ mirror. Swaps vx/vy. |
 | 32 | Mirror / | Reflector | ∞ (utility) | — | Indestructible / mirror. |
-| 33 | Deflector Up | Reflector | ∞ (utility) | — | Always sends balls straight up. |
-| 34 | Deflector Down | Reflector | ∞ (utility) | — | Always sends balls straight down. |
-| 35 | Deflector Left | Reflector | ∞ (utility) | — | Always sends balls left. |
-| 36 | Deflector Right | Reflector | ∞ (utility) | — | Always sends balls right. |
-| 37 | Turbo Bumper | Reflector | ∞ (utility) | — | Bounces balls up, faster & harder-hitting. |
+| 33 | Deflector Up | Reflector | ∞ (utility) | — | Sends balls up, away from the face you hit. |
+| 34 | Deflector Down | Reflector | ∞ (utility) | — | Sends balls down, away from the face you hit. |
+| 35 | Deflector Left | Reflector | ∞ (utility) | — | Sends balls left, away from the face you hit. |
+| 36 | Deflector Right | Reflector | ∞ (utility) | — | Sends balls right, away from the face you hit. |
+| 37 | Turbo Bumper | Reflector | ∞ (utility) | — | Bounces balls up (face-relative), faster & harder-hitting. |
 | 38 | Prism Deflector | Reflector | ∞ (utility) | — | Cycles through 4 exit angles each hit. |
 | 39 | Randomizer | Reflector | ∞ (utility) | — | Sends each ball off at a random direct angle. |
-| 40 | Reverser | Reflector | ∞ (utility) | — | Sends every ball straight back the way it came. |
+| 40 | Reverser | Reflector | ∞ (utility) | — | Sends every ball back the way it came, away from the face hit. |
 | 41 | Portal: Preserve | Portal | ∞ (utility) | — | Teleport to its pair, velocity preserved. |
 | 42 | Portal: Up | Portal | ∞ (utility) | — | Exit pair fires balls up. |
 | 43 | Portal: Down | Portal | ∞ (utility) | — | Exit pair fires balls down. |

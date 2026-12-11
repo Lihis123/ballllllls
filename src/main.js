@@ -134,7 +134,12 @@ function processEvents(evs) {
       case 'pulse': ringFx(e.x, e.y, e.r, '#b478ff', 0.5); AudioSys.tone(140, 0.2, 'sine', 0.2, 60); break;
       case 'split':
         ringFx(e.x, e.y, 52, '#8affc1', 0.35); burstFx(e.x, e.y, '#8affc1', 8, 200, 0.4, 3.5); AudioSys.splitSnd(); break;
-      case 'spawn': recoil = 5; break;
+      case 'spawn':
+        recoil = 5;
+        if (Math.random() < 0.6) burstFx(e.x, e.y, '#ffb52e', 2, 120, 0.22, 2.6); // muzzle flash
+        break;
+      case 'ballFade': burstFx(e.x, e.y, '#9fb4d8', 7, 90, 0.4, 3); break; // capped-out ball poofs out
+      case 'unstick': burstFx(e.x, e.y, '#5ce1ff', 5, 150, 0.3, 2.8); break; // anti-trap tilt sparkle
       case 'portal':
         burstFx(e.x, e.y, '#8ab8ff', 10, 200, 0.4, 3.5); burstFx(e.x2, e.y2, '#8ab8ff', 10, 200, 0.4, 3.5);
         AudioSys.portalSnd(); break;
@@ -165,16 +170,22 @@ let sim = null, currentLevel = null, mode = 'campaign', endlessDepth = 1, banked
 let aimAngle = 0, paused = false, resultShown = false, resultTimer = -1;
 let screen = 'menu'; // 'menu' | 'game'
 
-function resetSim(level) {
+let levelStartAt = 0;
+function resetSim(level, announce = false) {
   sim = createSimulation(level, { seed: 1 });
   aimAngle = 0; resultShown = false; resultTimer = -1; paused = false;
   particles = []; rings = []; floaters = []; zapLines = []; shake = 0;
+  levelStartAt = performance.now();
+  if (announce) {
+    floatFx(FIELD_W / 2, 402, (level.name || '').toUpperCase(), '#ffffff', 30);
+    floatFx(FIELD_W / 2, 442, `ONE BURST · ${level.burst} BALLS`, '#5ce1ff', 17);
+  }
   syncAimUI();
 }
 function startLevel(level, m = 'campaign') {
   currentLevel = level; mode = m;
   if (m === 'endless' && !level._endless) { endlessDepth = 1; bankedScore = 0; }
-  resetSim(level);
+  resetSim(level, true);
   screen = 'game';
   showGameUI(true);
   hideScreens();
@@ -229,12 +240,12 @@ function launchSim() {
   $('btn-launch').disabled = true;
 }
 $('btn-launch').addEventListener('click', launchSim);
-$('btn-retry').addEventListener('click', () => { if (currentLevel) resetSim(currentLevel); });
+$('btn-retry').addEventListener('click', () => { if (currentLevel) resetSim(currentLevel, true); });
 window.addEventListener('keydown', e => {
   if (e.code === 'Space') { e.preventDefault(); if (screen === 'game') launchSim(); }
   else if (e.code === 'ArrowLeft') { e.preventDefault(); setAim(aimAngle - (e.shiftKey ? 5 : 1)); }
   else if (e.code === 'ArrowRight') { e.preventDefault(); setAim(aimAngle + (e.shiftKey ? 5 : 1)); }
-  else if (e.code === 'KeyR' && screen === 'game') resetSim(currentLevel);
+  else if (e.code === 'KeyR' && screen === 'game') resetSim(currentLevel, true);
   else if (e.code === 'Escape') {
     if (!$('screen-pause').classList.contains('hidden')) resumeGame();
     else if (screen === 'game') pauseGame();
@@ -278,7 +289,7 @@ document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click
 $('btn-back').addEventListener('click', gotoMenu);
 $('btn-pause').addEventListener('click', pauseGame);
 $('btn-resume').addEventListener('click', resumeGame);
-$('btn-restart').addEventListener('click', () => { hideScreens(); resetSim(currentLevel); paused = false; });
+$('btn-restart').addEventListener('click', () => { hideScreens(); resetSim(currentLevel, true); paused = false; });
 $('btn-quit').addEventListener('click', gotoMenu);
 $('btn-sound').addEventListener('click', () => {
   settings.sound = !settings.sound; saveSettings(); refreshMenuProgress();
@@ -300,7 +311,7 @@ $('btn-next').addEventListener('click', () => {
   const next = levelById(Math.min(currentLevel.id + 1, 35));
   if (next) startLevel(next);
 });
-$('btn-result-retry').addEventListener('click', () => { hideScreens(); resetSim(currentLevel); });
+$('btn-result-retry').addEventListener('click', () => { hideScreens(); resetSim(currentLevel, true); });
 $('btn-result-menu').addEventListener('click', gotoMenu);
 
 function computeStars() {
@@ -534,6 +545,27 @@ function drawBlockShape(c, def, x, y, w, h, o = {}) {
     c.fillText('EMP', cx, y + h - 8);
   }
   if (flash > 0) { rr(c, x, y, w, h, 12); c.fillStyle = `rgba(255,255,255,${clamp(flash, 0, 0.12) / 0.12 * 0.75})`; c.fill(); }
+  // damage cracks (deterministic per block): appear below 65% HP, worsen below 35%
+  if (!def.utility && maxHp > 1 && hp > 0 && hp / maxHp < 0.65) {
+    const ratio = hp / maxHp;
+    let sRand = (seed * 2654435761 + def.id * 97) >>> 0;
+    const rnd = () => { sRand = (sRand * 1664525 + 1013904223) >>> 0; return sRand / 4294967296; };
+    const nCracks = ratio < 0.35 ? 3 : 2;
+    c.save();
+    rr(c, x, y, w, h, 12); c.clip();
+    c.strokeStyle = `rgba(18,8,32,${0.35 + (0.65 - ratio) * 0.7})`; c.lineWidth = 2.2; c.lineCap = 'round';
+    for (let ci = 0; ci < nCracks; ci++) {
+      let px = x + w * (0.25 + rnd() * 0.5), py = y + h * (0.2 + rnd() * 0.3);
+      c.beginPath(); c.moveTo(px, py);
+      const segs = 3 + Math.floor(rnd() * 2);
+      for (let si = 0; si < segs; si++) {
+        px += (rnd() - 0.5) * w * 0.4; py += (rnd() - 0.2) * h * 0.34;
+        c.lineTo(clamp(px, x + 4, x + w - 4), clamp(py, y + 4, y + h - 4));
+      }
+      c.stroke();
+    }
+    c.restore();
+  }
   if (poison) {
     c.fillStyle = 'rgba(140,255,90,0.85)';
     [[0.25, 0.78], [0.5, 0.85], [0.75, 0.78]].forEach(([px, py]) => { c.beginPath(); c.arc(x + w * px, y + h * py, 4, 0, Math.PI * 2); c.fill(); });
@@ -544,10 +576,11 @@ function drawBlockShape(c, def, x, y, w, h, o = {}) {
     c.strokeStyle = '#fff'; c.lineWidth = 5; rr(c, -16, -2, 32, 28, 6); c.stroke();
     c.beginPath(); c.arc(0, -2, 11, Math.PI, 0); c.stroke(); c.restore();
   }
-  // hp badge
+  // hp badge (pulses on hit flash)
   if (!def.utility && maxHp > 1) {
     const txt = `${Math.max(0, Math.ceil(hp))}`;
-    c.font = `800 ${Math.round(h * 0.24)}px system-ui`;
+    const pulse = 1 + clamp(flash, 0, 0.12) * 1.6;
+    c.font = `800 ${Math.round(h * 0.24 * pulse)}px system-ui`;
     const tw = c.measureText(txt).width + 12;
     rr(c, x + 4, y + 4, tw, h * 0.32, 8); c.fillStyle = 'rgba(8,4,24,0.62)'; c.fill();
     c.fillStyle = '#fff'; c.textAlign = 'center'; c.textBaseline = 'middle';
@@ -606,18 +639,20 @@ function render(nowMs) {
   dg.addColorStop(0, 'rgba(255,60,90,0)'); dg.addColorStop(1, 'rgba(255,60,90,0.30)');
   ctx.fillStyle = dg; ctx.fillRect(4, FIELD_H - 26, FIELD_W - 8, 22);
 
-  // twinkling stars inside field
+  // twinkling stars inside field (slow parallax drift, bigger stars faster)
   for (const st of stars) {
     ctx.globalAlpha = 0.35 + 0.35 * Math.sin(t * 1.7 + st.p);
-    ctx.fillStyle = '#cfe8ff'; ctx.beginPath(); ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2); ctx.fill();
+    const sx = (st.x + t * st.r * 5) % FIELD_W;
+    ctx.fillStyle = '#cfe8ff'; ctx.beginPath(); ctx.arc(sx, st.y, st.r, 0, Math.PI * 2); ctx.fill();
   }
   ctx.globalAlpha = 1;
 
   if (!sim) { ctx.restore(); return; }
 
-  // aim preview
+  // aim preview (damage-accurate first-ball path + first-hit intel)
   if (sim.phase === 'aim' && screen === 'game' && !paused) {
-    const pts = previewTrajectory(sim.blocks, aimAngle, 6);
+    const info = {};
+    const pts = previewTrajectory(sim.blocks, aimAngle, 7, info);
     if (pts.length > 1) {
       ctx.save();
       ctx.setLineDash([12, 10]); ctx.lineDashOffset = -t * 60;
@@ -627,19 +662,67 @@ function render(nowMs) {
       for (const p of pts.slice(1)) ctx.lineTo(p.x, p.y);
       ctx.stroke(); ctx.setLineDash([]);
       for (const p of pts.slice(1, -1)) { ctx.beginPath(); ctx.arc(p.x, p.y, 6, 0, Math.PI * 2); ctx.strokeStyle = 'rgba(255,210,63,0.9)'; ctx.lineWidth = 3; ctx.stroke(); }
+      ctx.shadowBlur = 0;
+      // chevrons along the path showing direction of travel
+      ctx.fillStyle = 'rgba(255,255,255,0.9)';
+      let acc = 0, nextChev = 40;
+      for (let i = 1; i < pts.length; i++) {
+        const ax = pts[i - 1].x, ay = pts[i - 1].y, bx = pts[i].x, by = pts[i].y;
+        const segLen = Math.hypot(bx - ax, by - ay);
+        if (segLen < 1) continue;
+        const ux = (bx - ax) / segLen, uy = (by - ay) / segLen;
+        while (nextChev <= acc + segLen) {
+          const d = nextChev - acc;
+          const px = ax + ux * d, py = ay + uy * d;
+          const ang = Math.atan2(uy, ux);
+          ctx.save(); ctx.translate(px, py); ctx.rotate(ang);
+          ctx.beginPath(); ctx.moveTo(7, 0); ctx.lineTo(-5, -6); ctx.lineTo(-5, 6); ctx.closePath(); ctx.fill();
+          ctx.restore();
+          nextChev += 56;
+        }
+        acc += segLen;
+      }
+      // first-hit reticle + intel chip
+      if (info.firstHit && info.firstHitPoint) {
+        const fp = info.firstHitPoint, fh = info.firstHit;
+        const pr = 13 + Math.sin(t * 6) * 2.5;
+        ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(fp.x, fp.y, pr, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath(); ctx.arc(fp.x, fp.y, pr + 7, t * 2, t * 2 + 1.9); ctx.stroke();
+        const label = `${fh.def.name}${fh.def.utility ? '' : ` · HP ${Math.max(0, Math.ceil(fh.hp))}${fh.shield ? ` +S${fh.shield}` : ''}`}`;
+        ctx.font = '800 15px system-ui';
+        const tw = ctx.measureText(label).width + 20;
+        const chipX = clamp(fp.x - tw / 2, 8, FIELD_W - tw - 8);
+        const chipY = clamp(fp.y - 52, 6, FIELD_H - 40);
+        rr(ctx, chipX, chipY, tw, 30, 10);
+        ctx.fillStyle = 'rgba(8,4,24,0.85)'; ctx.fill();
+        ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(label, chipX + tw / 2, chipY + 16);
+        ctx.textBaseline = 'alphabetic';
+      }
       ctx.restore();
     }
   }
 
-  // blocks
+  // blocks (with staggered ease-out-back intro animation per level)
+  const introNow = performance.now();
   for (const b of sim.blocks) {
     if (!b.alive) continue;
+    const local = (introNow - levelStartAt) / 1000 - (b.row * 0.07 + b.col * 0.025);
+    if (local < 0 && screen === 'game') continue;
+    const k = clamp(local / 0.45, 0, 1);
+    const ease = 1 + 2.7 * Math.pow(k - 1, 3) + 1.7 * Math.pow(k - 1, 2); // easeOutBack
+    const sc = k >= 1 ? 1 : Math.max(0.05, ease);
+    ctx.save();
+    if (sc < 1) { ctx.translate(b.cx, b.cy); ctx.scale(sc, sc); ctx.translate(-b.cx, -b.cy); }
     drawBlockShape(ctx, b.def, b.x, b.y, b.w, b.h, {
       time: t, hp: b.hp, maxHp: b.maxHp, shield: b.shield, flash: b.flashT,
       lockedActive: b.locked && !sim.unlocked, phased: isPhasedOff(b, sim.time),
       burn: b.burnT > 0, poison: b.poisonT > 0 || b.acidT > 0, chill: b.chillT > 0,
       disabled: b.disabled, seed: b.uid,
     });
+    ctx.restore();
   }
 
   // zap lines
@@ -839,11 +922,19 @@ currentLevel = sim.level;
 refreshMenuProgress();
 requestAnimationFrame(frame);
 
-// debug/testing handle
+// debug/testing handle (stepSeconds drives the sim synchronously — used by
+// automated playtests where rAF is throttled in an occluded window)
 window.BBB = {
   get sim() { return sim; },
   get level() { return currentLevel; },
   startLevel, launchSim, setAim, LEVELS, levelById,
+  renderNow() { render(performance.now()); return true; },
+  stepSeconds(sec = 1) {
+    const n = Math.round(sec * 60);
+    for (let i = 0; i < n && sim && sim.phase !== 'done'; i++) stepSimulation(sim, 1 / 60);
+    if (sim && sim.events.length) processEvents(sim.events.splice(0, sim.events.length));
+    return sim ? { phase: sim.phase, result: sim.result, time: +sim.time.toFixed(2), balls: sim.balls.length, pending: sim.pending, destroyed: sim.destroyedCount, score: sim.score } : null;
+  },
 };
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   navigator.serviceWorker.register('sw.js').catch(() => {});

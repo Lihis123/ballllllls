@@ -1,5 +1,5 @@
 // BALLLLLLLS! service worker — offline app shell cache (bump VERSION to update).
-const VERSION = 'ballllllls-v1';
+const VERSION = 'ballllllls-v2';
 const ASSETS = [
   '.', 'index.html', 'styles.css', 'manifest.webmanifest', 'icon.svg',
   'src/main.js', 'src/engine.js', 'src/blocks.js', 'src/levels.js',

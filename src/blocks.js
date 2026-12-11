@@ -47,14 +47,14 @@ export const BLOCKS = [
   // ---- D: REFLECTORS (31-40, indestructible) --------------------------------
   B(31, 'Mirror \\',     'Reflector','mirror-bslash',['#d8ecff','#7fa8d8'], 999, 0, { mirror: 'bslash' }, 'Indestructible \\ mirror. Swaps vx/vy.', { utility: true }),
   B(32, 'Mirror /',      'Reflector','mirror-slash', ['#d8ecff','#7fa8d8'], 999, 0, { mirror: 'slash' }, 'Indestructible / mirror.', { utility: true }),
-  B(33, 'Deflector Up',  'Reflector','deflect-up',   ['#ffd8a8','#c27a1e'], 999, 0, { deflect: { deg: 0 } }, 'Always sends balls straight up.', { utility: true }),
-  B(34, 'Deflector Down','Reflector','deflect-down', ['#ffd8a8','#c27a1e'], 999, 0, { deflect: { deg: 180 } }, 'Always sends balls straight down.', { utility: true }),
-  B(35, 'Deflector Left','Reflector','deflect-left', ['#ffd8a8','#c27a1e'], 999, 0, { deflect: { deg: -90 } }, 'Always sends balls left.', { utility: true }),
-  B(36, 'Deflector Right','Reflector','deflect-right',['#ffd8a8','#c27a1e'],999, 0, { deflect: { deg: 90 } }, 'Always sends balls right.', { utility: true }),
-  B(37, 'Turbo Bumper',  'Reflector','bumper',  ['#ff9db0', '#c2183f'], 999, 0, { deflect: { deg: 0, speedMul: 1.35, dmgBonus: 1 } }, 'Bounces balls up, faster & harder-hitting.', { utility: true }),
+  B(33, 'Deflector Up',  'Reflector','deflect-up',   ['#ffd8a8','#c27a1e'], 999, 0, { deflect: { deg: 0 } }, 'Sends balls up, away from the face you hit.', { utility: true }),
+  B(34, 'Deflector Down','Reflector','deflect-down', ['#ffd8a8','#c27a1e'], 999, 0, { deflect: { deg: 180 } }, 'Sends balls down, away from the face you hit.', { utility: true }),
+  B(35, 'Deflector Left','Reflector','deflect-left', ['#ffd8a8','#c27a1e'], 999, 0, { deflect: { deg: -90 } }, 'Sends balls left, away from the face you hit.', { utility: true }),
+  B(36, 'Deflector Right','Reflector','deflect-right',['#ffd8a8','#c27a1e'],999, 0, { deflect: { deg: 90 } }, 'Sends balls right, away from the face you hit.', { utility: true }),
+  B(37, 'Turbo Bumper',  'Reflector','bumper',  ['#ff9db0', '#c2183f'], 999, 0, { deflect: { deg: 0, speedMul: 1.35, dmgBonus: 1 } }, 'Bounces balls up (face-relative), faster & harder-hitting.', { utility: true }),
   B(38, 'Prism Deflector','Reflector','prism', ['#f0b8ff', '#8a2be2'], 999, 0, { cycleDeflect: { angles: [-60, -20, 20, 60] } }, 'Cycles through 4 exit angles each hit.', { utility: true }),
   B(39, 'Randomizer',    'Reflector','dice',    ['#b8ffd8', '#128a5e'], 999, 0, { randomDeflect: true }, 'Sends each ball off at a random direct angle.', { utility: true }),
-  B(40, 'Reverser',      'Reflector','reverse', ['#ffb8b8', '#a81e1e'], 999, 0, { deflect: { deg: 0, reverse: true } }, 'Sends every ball straight back the way it came.', { utility: true }),
+  B(40, 'Reverser',      'Reflector','reverse', ['#ffb8b8', '#a81e1e'], 999, 0, { deflect: { deg: 0, reverse: true } }, 'Sends every ball back the way it came, away from the face hit.', { utility: true }),
 
   // ---- E: PORTALS (41-50, indestructible, placed in pairs) ------------------
   B(41, 'Portal: Preserve', 'Portal', 'portal', ['#a8c8ff', '#2b4bd8'], 999, 0, { portal: { mode: 'preserve' } }, 'Teleport to its pair, velocity preserved.', { utility: true }),

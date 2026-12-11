@@ -4,7 +4,7 @@
 // it is never shown to the player as the answer (only a vague hint after fails).
 
 // Verified winning angles (tools/solve.mjs sweep; asserted in tests).
-const SOL = { 1: 45, 2: -36, 3: 42, 4: -27, 5: -6, 6: 45, 7: 39, 8: 42, 9: -61, 10: -33, 11: 0, 12: 39, 13: 12, 14: 59, 15: 37, 16: 33, 17: 33, 18: -63, 19: 30, 20: 57, 21: 12, 22: 12, 23: 36, 24: -3, 25: 36, 26: 15, 27: -24, 28: 0, 29: -24, 30: -3, 31: 18, 32: 3, 33: -27, 34: -30, 35: -45 };
+const SOL = { 1: -63, 2: 69, 3: -63, 4: 45, 5: 69, 6: -71, 7: 69, 8: -69, 9: -69, 10: -69, 11: 1, 12: -57, 13: -65, 14: 65, 15: 65, 16: -67, 17: -71, 18: 69, 19: -61, 20: -69, 21: 65, 22: -39, 23: -67, 24: -55, 25: 71, 26: -73, 27: -25, 28: 31, 29: 67, 30: -47, 31: 65, 32: -39, 33: -29, 34: -67, 35: -53 };
 const L = (id, name, sub, hint, burst, rows) => ({
   id, name, sub, hint, burst, solutionAngle: SOL[id] ?? 0,
   rows: rows.map(r => r.trim().split(/\s+/)),
@@ -39,7 +39,7 @@ export const LEVELS = [
     '. . . . . . . . .',
     '. 4 . 4 . 4 . 4 .',
   ]),
-  L(5, 'Mirror Maze', 'Balls obey mirrors', 'The mirror swaps horizontal & vertical speed.', 30, [
+  L(5, 'Mirror Maze', 'Balls obey mirrors', 'The mirror swaps horizontal & vertical speed.', 36, [
     '. . . . . . . 8 .',
     '. . . . . . . 7 .',
     '. . 31 . . . . 7 .',
@@ -97,7 +97,7 @@ export const LEVELS = [
     '. 1 1 1 4 1 1 1 .',
     '. . . . . . . . .',
   ]),
-  L(14, 'Poison Garden', 'Slow death', 'Burns & poison keep killing after your last ball drains.', 24, [
+  L(14, 'Poison Garden', 'Slow death', 'Burns & poison keep killing after your last ball drains.', 30, [
     '. 64 . 65 . 64 . 65 .',
     '. 6 6 6 . 6 6 6 .',
     '. 1 . 1 . 1 . 1 .',
@@ -154,7 +154,7 @@ export const LEVELS = [
     '. 26 . 26 . 26 . 26 .',
     '. 4 4 4 4 4 4 4 .',
   ]),
-  L(23, 'Crossfire Quake', 'Rows meet columns', 'Earthquake Blocks blast both ways.', 28, [
+  L(23, 'Crossfire Quake', 'Rows meet columns', 'Earthquake Blocks blast both ways.', 34, [
     '. . . . 19 . . . .',
     '. 6 6 6 6 6 6 6 .',
     '. . . . 19 . . . .',
@@ -175,7 +175,7 @@ export const LEVELS = [
     '. 23 . 23 . 23 . 23 .',
     '. 4 . 4 . 4 . 4 .',
   ]),
-  L(26, 'Mini-Boss', 'Core #96', 'It pulses, explodes, and splits. Good luck.', 28, [
+  L(26, 'Mini-Boss', 'Core #96', 'It pulses, explodes, and splits. Good luck.', 34, [
     '. . . . 96 . . . .',
     '. 8 8 8 . 8 8 8 .',
     '. 92 . . . . . 92 .',
@@ -196,7 +196,7 @@ export const LEVELS = [
     '. . . . . . . . .',
     '. 87 . 87 . 87 . . .',
   ]),
-  L(29, 'Storm Shelf', 'Lightning weather', 'Storm Blocks zap their neighbours on every hit.', 30, [
+  L(29, 'Storm Shelf', 'Lightning weather', 'Storm Blocks zap their neighbours on every hit.', 36, [
     '. 63 . 63 . 63 . 63 .',
     '. 8 8 8 8 8 8 8 .',
     '. . 70 . . . 70 . .',
@@ -213,11 +213,12 @@ export const LEVELS = [
     '. 1 1 1 1 1 1 1 .',
   ]),
   // ---- Gallery levels: showcase the full catalogue -------------------------
-  L(31, 'Portal Gallery', 'Ten ways through', 'Every portal type, live.', 36, [
+  L(31, 'Portal Gallery', 'Ten ways through', 'Every portal type, live.', 40, [
     '. 1 1 1 1 1 1 1 .',
-    '. 42 43 44 45 46 47 48 .',
-    '. 42 43 44 45 46 47 48 .',
-    '. 49 50 . . . . 49 50',
+    '. 42 43 44 . 46 47 48 .',
+    '. 48 47 46 . 44 43 42 .',
+    '. 49 50 . 45 45 . 49 50',
+    '. 1 22 1 1 1 22 1 .',
     '. 21 . 27 . 28 . 1 .',
   ]),
   L(32, 'Gate Gallery', 'Pass through, multiply', 'Every gate type, live.', 30, [

@@ -110,6 +110,7 @@ function spawnBall(sim, x, y, vx, vy, opts = {}) {
     id: sim.nextBallId++, x, y, vx, vy, speedFactor: opts.speedFactor || 1,
     dmgBonus: opts.dmgBonus || 0, life: 0, bounces: 0,
     pierced: new Set(), gateHits: new Set(), portalCd: new Map(),
+    vertStreak: 0, justBounced: false,
   };
   normBall(ball);
   sim.balls.push(ball); sim.totalSpawned++;
@@ -358,10 +359,17 @@ function triggerPortal(sim, block, ball) {
   const v = portalExitVel(sim, block.def.fx.portal.mode, ball);
   const sp = Math.hypot(ball.vx, ball.vy);
   const ux = v.vx / (Math.hypot(v.vx, v.vy) || 1), uy = v.vy / (Math.hypot(v.vx, v.vy) || 1);
-  ball.x = pair.cx + ux * (BALL_R + 5); ball.y = pair.cy + uy * (BALL_R + 5);
+  // Place the ball fully OUTSIDE the exit portal's rect (not just past centre),
+  // otherwise a vertical pair immediately re-triggers / loops in place.
+  let tExit = Infinity;
+  if (Math.abs(ux) > 1e-6) tExit = Math.min(tExit, (pair.w / 2 + BALL_R + 3) / Math.abs(ux));
+  if (Math.abs(uy) > 1e-6) tExit = Math.min(tExit, (pair.h / 2 + BALL_R + 3) / Math.abs(uy));
+  ball.x = clamp(pair.cx + ux * tExit, BALL_R, FIELD_W - BALL_R);
+  ball.y = clamp(pair.cy + uy * tExit, BALL_R, FIELD_H + 40);
   setBallVel(ball, ux * sp, uy * sp);
-  ball.portalCd.set(block.uid, sim.time + 0.45);
-  ball.portalCd.set(pair.uid, sim.time + 0.45);
+  ball.justBounced = true; // teleports count toward the anti-vertical-loop streak
+  ball.portalCd.set(block.uid, sim.time + 0.65);
+  ball.portalCd.set(pair.uid, sim.time + 0.65);
   ev(sim, { kind: 'portal', x: block.cx, y: block.cy, x2: pair.cx, y2: pair.cy });
 }
 
@@ -390,10 +398,31 @@ function triggerGate(sim, block, ball) {
   } else if (g.mode === 'prism') clone(ball.vy, ball.vx, 14, 0);
 }
 
+// Guarantee the exit velocity points AWAY from the block face that was hit.
+// Without this, a deflector whose exit points into itself (e.g. "Up" hit from
+// below) re-collides every substep and the ball sticks/jitters in place forever.
+function separateExit(ball, normal) {
+  let nx = normal.x, ny = normal.y;
+  const nl = Math.hypot(nx, ny);
+  if (!nl) return;
+  nx /= nl; ny /= nl;
+  const sp = Math.hypot(ball.vx, ball.vy) || BALL_SPEED;
+  let ux = ball.vx / sp, uy = ball.vy / sp;
+  let d = ux * nx + uy * ny;
+  if (d < 0.3) {
+    // Reflect the into-block component, then bias away from the face.
+    ux -= 2 * d * nx; uy -= 2 * d * ny;
+    ux += nx * 0.3; uy += ny * 0.3;
+    const m = Math.hypot(ux, uy) || 1;
+    setBallVel(ball, (ux / m) * sp, (uy / m) * sp);
+  }
+}
+
 function reflectFor(sim, block, ball, normal) {
   const fx = block.def.fx;
   ball.bounces++;
-  if (ball.bounces > 450) { ball.dead = true; return; }
+  ball.justBounced = true;
+  if (ball.bounces > 260) { ball.dead = true; ev(sim, { kind: 'ballFade', x: ball.x, y: ball.y }); return; }
   if (fx.mirror === 'slash') { const { vx, vy } = ball; setBallVel(ball, -vy, -vx); }
   else if (fx.mirror === 'bslash') { const { vx, vy } = ball; setBallVel(ball, vy, vx); }
   else if (fx.cycleDeflect) {
@@ -412,6 +441,8 @@ function reflectFor(sim, block, ball, normal) {
     if (normal.y !== 0) ball.vy = -ball.vy;
     normBall(ball);
   }
+  // Mirrors/deflectors (non-specular exits) must separate from the face hit.
+  if (fx.mirror || fx.cycleDeflect || fx.randomDeflect || fx.deflect) separateExit(ball, normal);
   if (fx.onHitReturnBonus) ball.dmgBonus = Math.min(6, ball.dmgBonus + fx.onHitReturnBonus);
   if (fx.onHitSpeed) { ball.speedFactor = clamp(ball.speedFactor * fx.onHitSpeed.factor, 0.45, 2); normBall(ball); }
   ev(sim, { kind: 'bounce', x: ball.x, y: ball.y });
@@ -420,9 +451,9 @@ function reflectFor(sim, block, ball, normal) {
 function stepBall(sim, ball, h) {
   const prevX = ball.x, prevY = ball.y;
   ball.x += ball.vx * h; ball.y += ball.vy * h;
-  if (ball.x < BALL_R) { ball.x = BALL_R; ball.vx = Math.abs(ball.vx); ball.bounces++; }
-  else if (ball.x > FIELD_W - BALL_R) { ball.x = FIELD_W - BALL_R; ball.vx = -Math.abs(ball.vx); ball.bounces++; }
-  if (ball.y < BALL_R) { ball.y = BALL_R; ball.vy = Math.abs(ball.vy); ball.bounces++; }
+  if (ball.x < BALL_R) { ball.x = BALL_R; ball.vx = Math.abs(ball.vx); ball.bounces++; ball.justBounced = true; }
+  else if (ball.x > FIELD_W - BALL_R) { ball.x = FIELD_W - BALL_R; ball.vx = -Math.abs(ball.vx); ball.bounces++; ball.justBounced = true; }
+  if (ball.y < BALL_R) { ball.y = BALL_R; ball.vy = Math.abs(ball.vy); ball.bounces++; ball.justBounced = true; }
 
   for (const b of sim.blocks) {
     if (!b.alive) continue;
@@ -471,6 +502,22 @@ function stepBall(sim, ball, h) {
     }
     processDeaths(sim);
     break; // one solid collision per substep
+  }
+
+  // Anti-trap: consecutive near-vertical bounces (wall↔block lanes, portal
+  // columns, deflector↔top-wall loops) tilt the ball out of the loop so it
+  // "proceeds somewhere" instead of jumping in place until a cap kills it.
+  if (ball.justBounced) {
+    ball.justBounced = false;
+    const sp = Math.hypot(ball.vx, ball.vy) || BALL_SPEED;
+    if (Math.abs(ball.vx) < 0.14 * sp) ball.vertStreak = (ball.vertStreak || 0) + 1; else ball.vertStreak = 0;
+    if (ball.vertStreak >= 2) {
+      const dir = ball.bounces % 2 ? 1 : -1;
+      const r = rotateVec(ball.vx, ball.vy, dir * 9);
+      setBallVel(ball, r.vx, r.vy);
+      ball.vertStreak = 0;
+      ev(sim, { kind: 'unstick', x: ball.x, y: ball.y });
+    }
   }
 }
 
@@ -568,7 +615,7 @@ export function stepSimulation(sim, dt) {
       for (const ball of snapshot) {
         if (ball.dead) continue;
         ball.life += hh;
-        if (ball.life > 25 || ball.bounces > 450) { ball.dead = true; continue; }
+        if (ball.life > 12 || ball.bounces > 260) { ball.dead = true; ev(sim, { kind: 'ballFade', x: ball.x, y: ball.y }); continue; }
         stepBall(sim, ball, hh);
       }
       sim.balls = sim.balls.filter(b => !b.dead);
@@ -608,38 +655,145 @@ export function simulate(level, angleDeg, { seed = 1, maxTime = 40, dt = 1 / 60 
   return sim;
 }
 
-// Aim preview: ghost-ball polyline using solid blocks only (no damage).
-export function previewTrajectory(blocks, angleDeg, maxPoints = 10) {
+// Aim preview: ghost-ball polyline that mirrors the REAL first ball — blocks
+// take clone damage and die on the path, portals teleport, deflectors
+// separate from the face hit, and the anti-trap tilt applies. Optional
+// `info` out-param receives { firstHit } (first destructible block touched).
+export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null) {
+  const clone = new Map();
+  for (const b of blocks) if (b.alive) clone.set(b.uid, { hp: b.hp, shield: b.shield || 0, cycle: b.cycleIdx || 0, alive: true });
   const solid = blocks.filter(b => b.alive && !b.def.fx.gate && !b.def.fx.portal);
+  const portals = blocks.filter(b => b.alive && b.def.fx.portal);
   let { vx, vy } = degFromUp(clamp(angleDeg, -78, 78));
   let x = SHOOTER.x, y = SHOOTER.y;
   const pts = [{ x, y }];
   const h = 1 / 120;
-  let bounces = 0;
-  for (let i = 0; i < 120 * 10 && pts.length < 60; i++) {
+  let bounces = 0, t = 0, vStreak = 0, portalHits = 0;
+  const portalCd = new Map();
+  const pierced = new Set();
+  const overlaps = (px, py, b) => {
+    const cxp = clamp(px, b.x, b.x + b.w), cyp = clamp(py, b.y, b.y + b.h);
+    return (px - cxp) ** 2 + (py - cyp) ** 2 < BALL_R * BALL_R;
+  };
+  const separate = (nx, ny) => {
+    const nl = Math.hypot(nx, ny); if (!nl) return;
+    const ux0 = nx / nl, uy0 = ny / nl;
+    const sp = Math.hypot(vx, vy) || BALL_SPEED;
+    let ux = vx / sp, uy = vy / sp;
+    const d = ux * ux0 + uy * uy0;
+    if (d < 0.3) {
+      ux -= 2 * d * ux0; uy -= 2 * d * uy0;
+      ux += ux0 * 0.3; uy += uy0 * 0.3;
+      const m = Math.hypot(ux, uy) || 1;
+      vx = (ux / m) * sp; vy = (uy / m) * sp;
+    }
+  };
+  const applyStreak = () => {
+    const sp = Math.hypot(vx, vy) || BALL_SPEED;
+    if (Math.abs(vx) < 0.14 * sp) vStreak++; else vStreak = 0;
+    if (vStreak >= 2) {
+      const r = rotateVec(vx, vy, (bounces % 2 ? 1 : -1) * 9);
+      vx = r.vx; vy = r.vy; vStreak = 0;
+    }
+  };
+  const damageClone = (b) => {
+    const st = clone.get(b.uid);
+    if (!st || !st.alive || b.utility) return;
+    if (info && !info.firstHit) { info.firstHit = b; info.firstHitPoint = { x, y }; }
+    if (st.shield > 0) { st.shield -= 1; return; }
+    st.hp -= 1;
+    if (st.hp <= 0) st.alive = false;
+  };
+  for (let i = 0; i < 120 * 12 && pts.length < 80; i++) {
+    t += h;
     const prevX = x, prevY = y;
     x += vx * h; y += vy * h;
-    let hit = false;
+    let hit = false, isPortal = false;
     if (x < BALL_R) { x = BALL_R; vx = Math.abs(vx); hit = true; }
     else if (x > FIELD_W - BALL_R) { x = FIELD_W - BALL_R; vx = -Math.abs(vx); hit = true; }
     if (y < BALL_R) { y = BALL_R; vy = Math.abs(vy); hit = true; }
     if (!hit) {
+      for (const p of portals) {
+        if (!overlaps(x, y, p)) continue;
+        if (t < (portalCd.get(p.uid) || 0)) continue;
+        const pair = portals.find(o => o.gid === p.gid && o.uid !== p.uid);
+        if (!pair) continue;
+        const mode = p.def.fx.portal.mode;
+        let evx = vx, evy = vy;
+        if (mode === 'up') { const v = degFromUp(0, 1); evx = v.vx; evy = v.vy; }
+        else if (mode === 'down') { const v = degFromUp(180, 1); evx = v.vx; evy = v.vy; }
+        else if (mode === 'left') { const v = degFromUp(-90, 1); evx = v.vx; evy = v.vy; }
+        else if (mode === 'right') { const v = degFromUp(90, 1); evx = v.vx; evy = v.vy; }
+        else if (mode === 'reverse') { evx = -vx; evy = -vy; }
+        else if (mode === 'rotate90') { const r = rotateVec(vx, vy, 90); evx = r.vx; evy = r.vy; }
+        else if (mode === 'mirrorX') { evx = -vx; }
+        else if (mode === 'mirrorY') { evy = -vy; }
+        else if (mode === 'random') { const degs = [-70, -45, -20, 0, 20, 45, 70, 180]; const v = degFromUp(degs[portalHits % degs.length], 1); evx = v.vx; evy = v.vy; }
+        const sp = Math.hypot(evx, evy) || BALL_SPEED;
+        const ux = evx / sp, uy = evy / sp;
+        let tExit = Infinity;
+        if (Math.abs(ux) > 1e-6) tExit = Math.min(tExit, (pair.w / 2 + BALL_R + 3) / Math.abs(ux));
+        if (Math.abs(uy) > 1e-6) tExit = Math.min(tExit, (pair.h / 2 + BALL_R + 3) / Math.abs(uy));
+        pts.push({ x: prevX, y: prevY });
+        x = clamp(pair.cx + ux * tExit, BALL_R, FIELD_W - BALL_R);
+        y = clamp(pair.cy + uy * tExit, BALL_R, FIELD_H + 40);
+        vx = ux * BALL_SPEED; vy = uy * BALL_SPEED;
+        portalCd.set(p.uid, t + 0.65); portalCd.set(pair.uid, t + 0.65);
+        portalHits++;
+        hit = true; isPortal = true;
+        break;
+      }
+    }
+    if (!hit) {
       for (const b of solid) {
-        const cxp = clamp(x, b.x, b.x + b.w), cyp = clamp(y, b.y, b.y + b.h);
-        if ((x - cxp) ** 2 + (y - cyp) ** 2 >= BALL_R * BALL_R) continue;
+        const st = clone.get(b.uid);
+        if (!st || !st.alive) continue;
+        if (!overlaps(x, y, b)) continue;
+        if (b.def.fx.pierce && !pierced.has(b.uid)) {
+          pierced.add(b.uid);
+          damageClone(b);
+          continue; // passes through: no bounce point
+        }
         const ex0 = b.x - BALL_R, ex1 = b.x + b.w + BALL_R, ey0 = b.y - BALL_R, ey1 = b.y + b.h + BALL_R;
-        if (prevX <= ex0) vx = -Math.abs(vx); else if (prevX >= ex1) vx = Math.abs(vx);
-        else if (prevY <= ey0) vy = -Math.abs(vy); else if (prevY >= ey1) vy = Math.abs(vy);
-        else { vx = -vx; vy = -vy; }
-        if (b.def.fx.mirror === 'slash') { const t = vx; vx = -vy; vy = -t; }
-        else if (b.def.fx.mirror === 'bslash') { const t = vx; vx = vy; vy = t; }
-        if (b.def.fx.deflect && !b.def.fx.deflect.reverse) { const v = degFromUp(b.def.fx.deflect.deg, 1); vx = v.vx * BALL_SPEED; vy = v.vy * BALL_SPEED; }
-        x = prevX; y = prevY;
-        hit = true; break;
+        let nx = 0, ny = 0;
+        const fromLeft = prevX <= ex0, fromRight = prevX >= ex1, fromTop = prevY <= ey0, fromBottom = prevY >= ey1;
+        if ((fromLeft || fromRight) && (fromTop || fromBottom)) { nx = fromLeft ? -1 : 1; ny = fromTop ? -1 : 1; }
+        else if (fromLeft) nx = -1; else if (fromRight) nx = 1;
+        else if (fromTop) ny = -1; else if (fromBottom) ny = 1;
+        else { nx = 1; ny = 0; }
+        const fx = b.def.fx;
+        let special = false;
+        if (fx.mirror === 'slash') { const tvx = vx; vx = -vy; vy = -tvx; special = true; }
+        else if (fx.mirror === 'bslash') { const tvx = vx; vx = vy; vy = tvx; special = true; }
+        else if (fx.cycleDeflect) {
+          const deg = fx.cycleDeflect.angles[st.cycle % fx.cycleDeflect.angles.length]; st.cycle++;
+          const v = degFromUp(deg, 1); vx = v.vx * BALL_SPEED; vy = v.vy * BALL_SPEED; special = true;
+        } else if (fx.randomDeflect) {
+          const degs = [-75, -55, -35, -15, 15, 35, 55, 75];
+          const v = degFromUp(degs[st.cycle++ % degs.length], 1); vx = v.vx * BALL_SPEED; vy = v.vy * BALL_SPEED; special = true;
+        } else if (fx.deflect) {
+          if (fx.deflect.reverse) { vx = -vx; vy = -vy; }
+          else { const v = degFromUp(fx.deflect.deg, 1); vx = v.vx * BALL_SPEED; vy = v.vy * BALL_SPEED; }
+          special = true;
+        } else {
+          if (nx) vx = nx < 0 ? -Math.abs(vx) : Math.abs(vx);
+          if (ny) vy = ny < 0 ? -Math.abs(vy) : Math.abs(vy);
+          if (!nx && !ny) { vx = -vx; vy = -vy; }
+        }
+        if (special) separate(nx, ny);
+        if (nx < 0) x = ex0; else if (nx > 0) x = ex1;
+        if (ny < 0) y = ey0; else if (ny > 0) y = ey1;
+        damageClone(b);
+        hit = true;
+        break;
       }
     }
     if (y > FIELD_H + 20) { pts.push({ x, y: FIELD_H }); break; }
-    if (hit) { pts.push({ x, y }); if (++bounces >= maxPoints) break; }
+    if (hit) {
+      if (!isPortal) applyStreak();
+      pts.push({ x, y });
+      if (++bounces >= maxPoints) break;
+    }
   }
   return pts;
 }
