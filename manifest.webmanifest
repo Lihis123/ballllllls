@@ -1,0 +1,15 @@
+{
+  "name": "BALLLLLLLS! — One-Burst Block Breaker",
+  "short_name": "Ballllllls!",
+  "description": "Aim carefully, fire ONE burst of bouncing balls, destroy every block. 100 block types, 35 levels, endless mode.",
+  "start_url": ".",
+  "scope": ".",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b0620",
+  "theme_color": "#0b0620",
+  "icons": [
+    { "src": "assets/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

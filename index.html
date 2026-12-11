@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0b0620">
+<meta name="description" content="BALLLLLLLS! — aim carefully, fire ONE burst of bouncing balls, destroy every block. 100 block types, 35 levels, endless mode. iOS, Android & PC.">
+<title>BALLLLLLLS! — One-Burst Block Breaker</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="assets/icon-512.png" type="image/png">
+<link rel="apple-touch-icon" href="assets/icon-512.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <!-- HUD -->
+  <header id="hud" class="hidden">
+    <button id="btn-back" class="icon-btn" aria-label="Back to menu">‹</button>
+    <div id="hud-level">
+      <div id="hud-name">Level 1</div>
+      <div id="hud-sub">Destroy all blocks</div>
+    </div>
+    <div class="hud-stats">
+      <div class="stat"><span class="stat-label">BLOCKS</span><span id="hud-blocks" class="stat-val">0</span></div>
+      <div class="stat"><span class="stat-label">BALLS</span><span id="hud-balls" class="stat-val">0</span></div>
+      <div class="stat"><span class="stat-label">SCORE</span><span id="hud-score" class="stat-val">0</span></div>
+    </div>
+    <div class="hud-btns">
+      <button id="btn-speed" class="icon-btn wide" aria-label="Game speed">1×</button>
+      <button id="btn-sound" class="icon-btn" aria-label="Toggle sound">♪</button>
+      <button id="btn-pause" class="icon-btn" aria-label="Pause">Ⅱ</button>
+    </div>
+  </header>
+  <div id="combo" class="hidden">COMBO ×2</div>
+
+  <!-- Game canvas -->
+  <main id="stage">
+    <canvas id="game" aria-label="Game field. Drag to aim, then press LAUNCH."></canvas>
+    <div id="aim-banner" class="hidden">DRAG TO AIM — ONE BURST ONLY!</div>
+  </main>
+
+  <!-- Aim / fire controls -->
+  <footer id="controls" class="hidden">
+    <button id="aim-left" class="ctl-btn" aria-label="Aim left">−</button>
+    <input id="aim-slider" type="range" min="-78" max="78" step="0.5" value="0" aria-label="Aim angle">
+    <button id="aim-right" class="ctl-btn" aria-label="Aim right">+</button>
+    <span id="aim-readout">0°</span>
+    <button id="btn-launch">LAUNCH BURST</button>
+    <button id="btn-retry" class="ctl-btn" aria-label="Retry level">↻</button>
+  </footer>
+
+  <!-- MENU -->
+  <section id="screen-menu" class="screen">
+    <div class="panel menu-panel">
+      <div class="logo">BALLLLLLLS!</div>
+      <div class="tagline">Aim carefully. Fire ONCE. Destroy them all.</div>
+      <p class="menu-desc">Every level is a single burst of bouncing balls. If any block survives, you fail. 100 block types — bombs, splitters, portals, gates, mirrors, bosses.</p>
+      <button id="btn-play" class="big-btn primary">▶ PLAY</button>
+      <div class="menu-row">
+        <button id="btn-levels" class="big-btn">LEVELS</button>
+        <button id="btn-endless" class="big-btn">ENDLESS</button>
+      </div>
+      <div class="menu-row">
+        <button id="btn-how" class="big-btn small">HOW TO PLAY</button>
+        <button id="btn-blocks" class="big-btn small">100 BLOCKS</button>
+      </div>
+      <div id="menu-progress" class="menu-progress"></div>
+    </div>
+  </section>
+
+  <!-- LEVEL SELECT -->
+  <section id="screen-levels" class="screen hidden">
+    <div class="panel list-panel">
+      <div class="panel-head"><h2>Select Level</h2><button class="icon-btn close-btn" data-close>✕</button></div>
+      <p class="panel-note">Win a level to unlock the next. ★ = cleared with balls to spare.</p>
+      <div id="level-grid"></div>
+    </div>
+  </section>
+
+  <!-- HOW TO PLAY -->
+  <section id="screen-how" class="screen hidden">
+    <div class="panel list-panel">
+      <div class="panel-head"><h2>How to Play</h2><button class="icon-btn close-btn" data-close>✕</button></div>
+      <div class="howto">
+        <h3>The one rule</h3>
+        <p>You get <b>exactly one burst</b> per level. Aim with a drag (or the slider / arrow keys), watch the dotted aim guide, then hit <b>LAUNCH BURST</b>. Balls bounce off walls and blocks at direct angles. Destroy <b>every destructible block</b> — if one survives when the balls drain, the level fails.</p>
+        <h3>Chain the chaos</h3>
+        <p><b>Explosives</b> chain-detonate. <b>Splitters</b> birth extra balls when destroyed. <b>Gates</b> clone or empower passing balls. <b>Portals</b> teleport balls to their twin. <b>Mirrors &amp; deflectors</b> redirect shots. <b>Key Blocks</b> unlock Locked blocks. Elemental blocks burn, poison and zap. Expense of thinking beats expense of balls.</p>
+        <h3>Controls</h3>
+        <p>Drag on the field to aim · ← → fine aim · <b>Space</b> launch · <b>R</b> retry · <b>Esc</b> pause. Touch &amp; mouse fully supported. Speed button cycles 1×/2×/4×.</p>
+        <h3>Winning notes</h3>
+        <p>Mirrors, portals and gates are indestructible utilities — they don't need destroying. Finish with burst balls unspent for ★★★. Your aim guide shows only the <i>first</i> ball's path; splitters and gates change everything after.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- BLOCK ENCYCLOPEDIA -->
+  <section id="screen-blocks" class="screen hidden">
+    <div class="panel list-panel">
+      <div class="panel-head"><h2>The 100 Blocks</h2><button class="icon-btn close-btn" data-close>✕</button></div>
+      <div class="illo-controls">
+        <input id="illo-search" type="search" placeholder="Search blocks…" aria-label="Search blocks">
+        <select id="illo-family" aria-label="Filter by family"></select>
+      </div>
+      <div id="illo-grid"></div>
+    </div>
+  </section>
+
+  <!-- PAUSE -->
+  <section id="screen-pause" class="screen hidden">
+    <div class="panel menu-panel small-panel">
+      <div class="logo small-logo">PAUSED</div>
+      <button id="btn-resume" class="big-btn primary">RESUME</button>
+      <button id="btn-restart" class="big-btn">RESTART LEVEL</button>
+      <button id="btn-quit" class="big-btn">QUIT TO MENU</button>
+    </div>
+  </section>
+
+  <!-- RESULT -->
+  <section id="screen-result" class="screen hidden">
+    <div class="panel menu-panel small-panel">
+      <div id="result-title" class="logo small-logo">LEVEL CLEAR!</div>
+      <div id="result-stars" class="stars"></div>
+      <p id="result-text" class="menu-desc"></p>
+      <div id="result-score" class="result-score"></div>
+      <button id="btn-next" class="big-btn primary">NEXT LEVEL ›</button>
+      <button id="btn-result-retry" class="big-btn">TRY AGAIN</button>
+      <button id="btn-result-menu" class="big-btn">MENU</button>
+    </div>
+  </section>
+</div>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

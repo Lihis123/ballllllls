@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">BALLLLLLLS!</string>
+    <string name="title_activity_main">BALLLLLLLS!</string>
+    <string name="package_name">com.ballllllls.game</string>
+    <string name="custom_url_scheme">com.ballllllls.game</string>
+</resources>

@@ -1,0 +1,850 @@
+// BALLLLLLLS! — browser renderer, input, audio, UI.
+// Engine (engine.js) is pure logic; everything here is presentation only.
+import { BLOCKS, BLOCK_MAP, FAMILIES } from './blocks.js';
+import { LEVELS, levelById, generateEndless } from './levels.js';
+import {
+  createSimulation, launch, stepSimulation, previewTrajectory, remainingDestructible,
+  FIELD_W, FIELD_H, CELL, GRID_TOP, BALL_R, SHOOTER, clamp,
+} from './engine.js';
+
+const $ = id => document.getElementById(id);
+const canvas = $('game'), ctx = canvas.getContext('2d');
+
+// ---------------- storage ----------------
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+};
+const progress = Object.assign({ unlocked: 1, stars: {}, scores: {} }, store.get('bbb_progress', {}));
+const settings = Object.assign({ sound: true, speedIdx: 0 }, store.get('bbb_settings', {}));
+const SPEEDS = [1, 2, 4];
+function saveProgress() { store.set('bbb_progress', progress); }
+function saveSettings() { store.set('bbb_settings', settings); }
+
+// ---------------- audio (synthesized, no assets) ----------------
+const AudioSys = {
+  ctx: null, master: null, lastHit: 0,
+  ensure() {
+    if (this.ctx) { if (this.ctx.state === 'suspended') this.ctx.resume(); return; }
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      this.ctx = new AC();
+      this.master = this.ctx.createGain(); this.master.gain.value = 0.5;
+      this.master.connect(this.ctx.destination);
+    } catch {}
+  },
+  tone(freq, dur = 0.12, type = 'sine', vol = 0.3, slideTo = null, delay = 0) {
+    if (!settings.sound || !this.ctx) return;
+    const t = this.ctx.currentTime + delay;
+    const o = this.ctx.createOscillator(), g = this.ctx.createGain();
+    o.type = type; o.frequency.setValueAtTime(freq, t);
+    if (slideTo) o.frequency.exponentialRampToValueAtTime(Math.max(slideTo, 1), t + dur);
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    o.connect(g).connect(this.master); o.start(t); o.stop(t + dur + 0.02);
+  },
+  noise(dur = 0.4, vol = 0.5, freq = 800, delay = 0) {
+    if (!settings.sound || !this.ctx) return;
+    const t = this.ctx.currentTime + delay;
+    const len = Math.floor(this.ctx.sampleRate * dur);
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    const src = this.ctx.createBufferSource(); src.buffer = buf;
+    const f = this.ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = freq;
+    const g = this.ctx.createGain(); g.gain.value = vol;
+    src.connect(f).connect(g).connect(this.master); src.start(t);
+  },
+  hit(combo = 1) {
+    const now = performance.now(); if (now - this.lastHit < 35) return; this.lastHit = now;
+    this.tone(320 + Math.min(combo, 12) * 45, 0.06, 'square', 0.10);
+  },
+  death(combo = 1) { this.tone(520 + Math.min(combo, 12) * 40, 0.12, 'triangle', 0.22, 980); },
+  explosion(big = false) { this.noise(big ? 0.7 : 0.4, big ? 0.7 : 0.45, big ? 500 : 900); this.tone(90, 0.35, 'sine', 0.5, 40); },
+  launchSnd() { this.noise(0.25, 0.25, 2400); this.tone(220, 0.3, 'sawtooth', 0.12, 660); },
+  portalSnd() { this.tone(880, 0.25, 'sine', 0.2, 1760); },
+  splitSnd() { this.tone(660, 0.1, 'triangle', 0.18); this.tone(990, 0.12, 'triangle', 0.16, null, 0.05); },
+  gateSnd() { this.tone(740, 0.09, 'sine', 0.14); },
+  unlockSnd() { [660, 880, 1320].forEach((f, i) => this.tone(f, 0.16, 'triangle', 0.2, null, i * 0.07)); },
+  winSnd() { [523, 659, 784, 1046, 1318].forEach((f, i) => this.tone(f, 0.3, 'triangle', 0.25, null, i * 0.11)); },
+  failSnd() { [392, 330, 262, 196].forEach((f, i) => this.tone(f, 0.35, 'sawtooth', 0.14, null, i * 0.16)); },
+  clang() { this.tone(180, 0.08, 'square', 0.12); },
+};
+
+// ---------------- canvas / view ----------------
+let view = { scale: 1, ox: 0, oy: 0, w: 0, h: 0 };
+function resize() {
+  const r = canvas.parentElement.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.max(1, Math.round(r.width * dpr));
+  canvas.height = Math.max(1, Math.round(r.height * dpr));
+  view.w = r.width; view.h = r.height;
+  view.scale = Math.min(r.width / FIELD_W, r.height / FIELD_H);
+  view.ox = (r.width - FIELD_W * view.scale) / 2;
+  view.oy = (r.height - FIELD_H * view.scale) / 2;
+  view.dpr = dpr;
+}
+window.addEventListener('resize', resize);
+const toLogical = (clientX, clientY) => {
+  const r = canvas.getBoundingClientRect();
+  return { x: (clientX - r.left - view.ox) / view.scale, y: (clientY - r.top - view.oy) / view.scale };
+};
+
+const bgImg = new Image();
+bgImg.src = 'assets/bg-nebula.png';
+const stars = Array.from({ length: 110 }, () => ({
+  x: Math.random() * FIELD_W, y: Math.random() * FIELD_H,
+  r: Math.random() * 1.8 + 0.4, p: Math.random() * Math.PI * 2,
+}));
+
+// ---------------- effects ----------------
+let particles = [], rings = [], floaters = [], zapLines = [];
+let shake = 0, recoil = 0;
+function burstFx(x, y, color, n = 12, speed = 260, life = 0.55, size = 4) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, sp = speed * (0.3 + Math.random() * 0.7);
+    particles.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: life * (0.5 + Math.random() * 0.8), maxLife: life, color, size: size * (0.5 + Math.random()) });
+  }
+  if (particles.length > 900) particles.splice(0, particles.length - 900);
+}
+function ringFx(x, y, r, color, life = 0.45) { rings.push({ x, y, r, life, maxLife: life, color }); }
+function floatFx(x, y, text, color = '#ffd23f', size = 22) { floaters.push({ x, y, text, color, size, life: 1.15 }); }
+function sparks(x, y, color = '#ffffff', n = 4) { burstFx(x, y, color, n, 160, 0.28, 2.6); }
+
+function processEvents(evs) {
+  let hits = 0;
+  for (const e of evs) {
+    switch (e.kind) {
+      case 'hit': sparks(e.x, e.y); if (++hits <= 3) AudioSys.hit(); break;
+      case 'blastHit': sparks(e.x, e.y, '#ffb37a', 5); break;
+      case 'death': {
+        const def = BLOCK_MAP[e.gid];
+        burstFx(e.x, e.y, def ? def.color[0] : '#fff', 16, 300, 0.6, 4.5);
+        burstFx(e.x, e.y, '#ffffff', 6, 180, 0.35, 3);
+        floatFx(e.x, e.y - 14, `+${e.score}`, e.combo > 2 ? '#ffd23f' : '#e8f8ff', e.combo > 4 ? 28 : 20);
+        if (e.combo > 1) floatFx(e.x, e.y - 44, `COMBO ×${e.combo}`, '#ffd23f', 17);
+        AudioSys.death(e.combo);
+        break;
+      }
+      case 'explode':
+        ringFx(e.x, e.y, e.r, '#ffb52e', 0.5); ringFx(e.x, e.y, e.r * 0.6, '#ff6a3d', 0.4);
+        burstFx(e.x, e.y, '#ff9a3d', 24, 420, 0.6, 5); burstFx(e.x, e.y, '#ffe29a', 12, 260, 0.45, 4);
+        shake = Math.min(14, shake + 7); AudioSys.explosion(e.r > 180);
+        break;
+      case 'pulse': ringFx(e.x, e.y, e.r, '#b478ff', 0.5); AudioSys.tone(140, 0.2, 'sine', 0.2, 60); break;
+      case 'split':
+        ringFx(e.x, e.y, 52, '#8affc1', 0.35); burstFx(e.x, e.y, '#8affc1', 8, 200, 0.4, 3.5); AudioSys.splitSnd(); break;
+      case 'spawn': recoil = 5; break;
+      case 'portal':
+        burstFx(e.x, e.y, '#8ab8ff', 10, 200, 0.4, 3.5); burstFx(e.x2, e.y2, '#8ab8ff', 10, 200, 0.4, 3.5);
+        AudioSys.portalSnd(); break;
+      case 'gate': burstFx(e.x, e.y, '#8affd8', 7, 170, 0.35, 3); AudioSys.gateSnd(); break;
+      case 'unlock':
+        ringFx(e.x, e.y, 130, '#ffd23f', 0.7); burstFx(e.x, e.y, '#ffd23f', 22, 320, 0.7, 4);
+        floatFx(e.x, e.y - 30, 'UNLOCKED!', '#ffd23f', 26); AudioSys.unlockSnd(); break;
+      case 'addBalls': floatFx(e.x, e.y - 20, `+${e.n} BALLS`, '#8affc1', 22); AudioSys.splitSnd(); break;
+      case 'bonusScore': floatFx(e.x, e.y - 20, `+${e.n}`, '#ffd23f', 24); break;
+      case 'zap': zapLines.push({ x1: e.x, y1: e.y, x2: e.x2, y2: e.y2, life: 0.18 }); AudioSys.tone(1200, 0.08, 'sawtooth', 0.1, 300); break;
+      case 'shieldHit': sparks(e.x, e.y, '#8ab8ff', 4); AudioSys.tone(900, 0.07, 'sine', 0.12); break;
+      case 'absorb': sparks(e.x, e.y, '#ffe8b8', 3); break;
+      case 'clang': sparks(e.x, e.y, '#cfd6dd', 3); AudioSys.clang(); break;
+      case 'phased': sparks(e.x, e.y, '#d8b8ff', 3); break;
+      case 'emp': burstFx(e.x, e.y, '#8ab8ff', 12, 240, 0.5, 4); floatFx(e.x, e.y - 18, 'DISARMED', '#8ab8ff', 16); break;
+      case 'spawnBlock': burstFx(e.x, e.y, '#ffffff', 10, 180, 0.4, 3.5); break;
+      case 'rainbow': floatFx(e.x, e.y - 24, e.mode.toUpperCase(), '#f0b8ff', 16); break;
+      case 'regen': burstFx(e.x, e.y, '#8affc1', 3, 80, 0.5, 3); break;
+      case 'bounce': break;
+      case 'deflectHit': sparks(e.x, e.y, '#ffd8a8', 3); break;
+      case 'launch': AudioSys.launchSnd(); break;
+    }
+  }
+}
+
+// ---------------- game state ----------------
+let sim = null, currentLevel = null, mode = 'campaign', endlessDepth = 1, bankedScore = 0;
+let aimAngle = 0, paused = false, resultShown = false, resultTimer = -1;
+let screen = 'menu'; // 'menu' | 'game'
+
+function resetSim(level) {
+  sim = createSimulation(level, { seed: 1 });
+  aimAngle = 0; resultShown = false; resultTimer = -1; paused = false;
+  particles = []; rings = []; floaters = []; zapLines = []; shake = 0;
+  syncAimUI();
+}
+function startLevel(level, m = 'campaign') {
+  currentLevel = level; mode = m;
+  if (m === 'endless' && !level._endless) { endlessDepth = 1; bankedScore = 0; }
+  resetSim(level);
+  screen = 'game';
+  showGameUI(true);
+  hideScreens();
+  $('hud-name').textContent = m === 'endless' ? `Endless · Depth ${endlessDepth}` : `Level ${level.id} — ${level.name}`;
+  $('hud-sub').textContent = level.sub || '';
+}
+function showGameUI(on) {
+  $('hud').classList.toggle('hidden', !on);
+  $('controls').classList.toggle('hidden', !on);
+  if (!on) $('aim-banner').classList.add('hidden');
+}
+function hideScreens() {
+  for (const id of ['screen-menu', 'screen-levels', 'screen-how', 'screen-blocks', 'screen-pause', 'screen-result'])
+    $(id).classList.add('hidden');
+}
+function openScreen(id) {
+  hideScreens();
+  if (id) $(id).classList.remove('hidden');
+}
+
+// ---------------- aiming / input ----------------
+function setAim(deg) {
+  aimAngle = clamp(deg, -78, 78);
+  if (sim && sim.phase === 'firing') return;
+  $('aim-slider').value = aimAngle;
+  $('aim-readout').textContent = `${Math.round(aimAngle)}°`;
+}
+function syncAimUI() { setAim(aimAngle); }
+let dragging = false;
+canvas.addEventListener('pointerdown', e => {
+  AudioSys.ensure();
+  if (screen !== 'game' || !sim || sim.phase !== 'aim' || paused) return;
+  dragging = true; canvas.setPointerCapture(e.pointerId);
+  aimFromPointer(e);
+});
+canvas.addEventListener('pointermove', e => { if (dragging) aimFromPointer(e); });
+canvas.addEventListener('pointerup', () => { dragging = false; });
+canvas.addEventListener('pointercancel', () => { dragging = false; });
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+function aimFromPointer(e) {
+  const p = toLogical(e.clientX, e.clientY);
+  setAim((Math.atan2(p.x - SHOOTER.x, -(p.y - SHOOTER.y)) * 180) / Math.PI);
+}
+$('aim-slider').addEventListener('input', e => setAim(+e.target.value));
+$('aim-left').addEventListener('click', () => setAim(aimAngle - 2));
+$('aim-right').addEventListener('click', () => setAim(aimAngle + 2));
+function launchSim() {
+  AudioSys.ensure();
+  if (!sim || sim.phase !== 'aim' || paused) return;
+  launch(sim, aimAngle);
+  $('aim-banner').classList.add('hidden');
+  $('btn-launch').disabled = true;
+}
+$('btn-launch').addEventListener('click', launchSim);
+$('btn-retry').addEventListener('click', () => { if (currentLevel) resetSim(currentLevel); });
+window.addEventListener('keydown', e => {
+  if (e.code === 'Space') { e.preventDefault(); if (screen === 'game') launchSim(); }
+  else if (e.code === 'ArrowLeft') { e.preventDefault(); setAim(aimAngle - (e.shiftKey ? 5 : 1)); }
+  else if (e.code === 'ArrowRight') { e.preventDefault(); setAim(aimAngle + (e.shiftKey ? 5 : 1)); }
+  else if (e.code === 'KeyR' && screen === 'game') resetSim(currentLevel);
+  else if (e.code === 'Escape') {
+    if (!$('screen-pause').classList.contains('hidden')) resumeGame();
+    else if (screen === 'game') pauseGame();
+    else openScreen(null);
+  }
+});
+
+// ---------------- screens & flow ----------------
+function refreshMenuProgress() {
+  const cleared = Object.keys(progress.stars).length;
+  $('menu-progress').textContent = cleared
+    ? `Progress: ${cleared}/35 levels cleared · Next up: Level ${Math.min(progress.unlocked, 35)}`
+    : '35 levels · 100 block types · 1 burst each';
+  $('btn-sound').textContent = settings.sound ? '♪' : '✕';
+  $('btn-sound').classList.toggle('off', !settings.sound);
+  $('btn-speed').textContent = `${SPEEDS[settings.speedIdx]}×`;
+}
+function gotoMenu() {
+  screen = 'menu'; paused = false;
+  showGameUI(false); openScreen('screen-menu');
+  resetSim(LEVELS[Math.min(progress.unlocked - 1, 34)] || LEVELS[0]);
+  refreshMenuProgress();
+}
+$('btn-play').addEventListener('click', () => {
+  AudioSys.ensure();
+  const lvl = levelById(Math.min(progress.unlocked, 35)) || LEVELS[0];
+  startLevel(lvl);
+});
+$('btn-levels').addEventListener('click', () => { buildLevelGrid(); openScreen('screen-levels'); });
+$('btn-endless').addEventListener('click', () => {
+  AudioSys.ensure();
+  const seed = (Date.now() % 100000) + 1;
+  const lvl = generateEndless(seed); lvl._endless = true; lvl._seed = seed;
+  startLevel(lvl, 'endless');
+});
+$('btn-how').addEventListener('click', () => openScreen('screen-how'));
+$('btn-blocks').addEventListener('click', () => { buildEncyclopedia(); openScreen('screen-blocks'); });
+document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => {
+  if (screen === 'game') openScreen(null); else gotoMenu();
+}));
+$('btn-back').addEventListener('click', gotoMenu);
+$('btn-pause').addEventListener('click', pauseGame);
+$('btn-resume').addEventListener('click', resumeGame);
+$('btn-restart').addEventListener('click', () => { hideScreens(); resetSim(currentLevel); paused = false; });
+$('btn-quit').addEventListener('click', gotoMenu);
+$('btn-sound').addEventListener('click', () => {
+  settings.sound = !settings.sound; saveSettings(); refreshMenuProgress();
+  if (settings.sound) { AudioSys.ensure(); AudioSys.tone(880, 0.1, 'triangle', 0.2); }
+});
+$('btn-speed').addEventListener('click', () => {
+  settings.speedIdx = (settings.speedIdx + 1) % SPEEDS.length; saveSettings(); refreshMenuProgress();
+  AudioSys.ensure(); AudioSys.tone(700, 0.07, 'square', 0.15);
+});
+function pauseGame() { if (screen !== 'game' || !sim || sim.phase === 'done') return; paused = true; openScreen('screen-pause'); }
+function resumeGame() { paused = false; hideScreens(); }
+document.addEventListener('visibilitychange', () => { if (document.hidden && screen === 'game' && sim && sim.phase === 'firing') pauseGame(); });
+
+let endlessNextAction = null; // set by showResult() in endless mode; consumed here exactly once
+$('btn-next').addEventListener('click', () => {
+  hideScreens();
+  if (endlessNextAction) { const f = endlessNextAction; endlessNextAction = null; f(); return; }
+  if (mode === 'endless') return; // safety: endless always sets endlessNextAction
+  const next = levelById(Math.min(currentLevel.id + 1, 35));
+  if (next) startLevel(next);
+});
+$('btn-result-retry').addEventListener('click', () => { hideScreens(); resetSim(currentLevel); });
+$('btn-result-menu').addEventListener('click', gotoMenu);
+
+function computeStars() {
+  if (!sim || sim.result !== 'win') return 0;
+  const frac = currentLevel ? sim.pending / Math.max(1, currentLevel.burst) : 0;
+  return frac >= 0.3 ? 3 : sim.pending > 0 ? 2 : 1;
+}
+function showResult() {
+  resultShown = true;
+  const win = sim.result === 'win';
+  const title = $('result-title'), starsEl = $('result-stars');
+  title.classList.toggle('fail', !win);
+  if (mode === 'endless') {
+    bankedScore = win ? bankedScore + sim.score : bankedScore;
+    title.textContent = win ? `DEPTH ${endlessDepth} CLEAR!` : 'BURST SPENT…';
+    starsEl.innerHTML = win ? '★'.repeat(1) : '<span class="dim-star">✕</span>';
+    $('result-text').textContent = win
+      ? `The blocks fall. Dive deeper? Total score ${bankedScore.toLocaleString()}.`
+      : `Endless run over at depth ${endlessDepth}. Total score ${bankedScore.toLocaleString()} — start a new run from the menu.`;
+    $('result-score').textContent = `+${sim.score.toLocaleString()}`;
+    $('btn-next').textContent = win ? 'NEXT DEPTH ›' : 'NEW RUN ↻';
+    endlessNextAction = () => {
+      if (win) { endlessDepth++; const seed = (currentLevel._seed || 1) + 1; const lvl = generateEndless(seed); lvl._endless = true; lvl._seed = seed; startLevel(lvl, 'endless'); }
+      else { const seed = (Date.now() % 100000) + 1; const lvl = generateEndless(seed); lvl._endless = true; lvl._seed = seed; endlessDepth = 1; bankedScore = 0; startLevel(lvl, 'endless'); }
+    };
+    $('btn-result-retry').classList.add('hidden');
+    if (win) AudioSys.winSnd(); else AudioSys.failSnd();
+    openScreen('screen-result'); return;
+  }
+  $('btn-result-retry').classList.remove('hidden');
+  endlessNextAction = null;
+  if (win) {
+    const stars = computeStars();
+    progress.stars[currentLevel.id] = Math.max(progress.stars[currentLevel.id] || 0, stars);
+    progress.scores[currentLevel.id] = Math.max(progress.scores[currentLevel.id] || 0, sim.score);
+    progress.unlocked = Math.max(progress.unlocked, Math.min(35, currentLevel.id + 1));
+    saveProgress();
+    title.textContent = currentLevel.id === 35 ? 'YOU BEAT THE GAME!' : 'LEVEL CLEAR!';
+    starsEl.innerHTML = [1, 2, 3].map(i => i <= stars ? '★' : '<span class="dim-star">★</span>').join('');
+    $('result-text').textContent = stars === 3
+      ? 'Flawless burst — balls to spare. Beautifully aimed.'
+      : 'Every block destroyed in a single burst. The pattern held.';
+    $('btn-next').textContent = currentLevel.id >= 35 ? 'PLAY AGAIN' : 'NEXT LEVEL ›';
+    $('btn-next').classList.toggle('hidden', currentLevel.id >= 35);
+    AudioSys.winSnd();
+    // confetti
+    burstFx(FIELD_W / 2, 300, '#ffd23f', 40, 380, 1.0, 5);
+    burstFx(FIELD_W / 2, 300, '#5ce1ff', 30, 320, 1.0, 5);
+  } else {
+    const rem = remainingDestructible(sim);
+    title.textContent = 'BURST SPENT…';
+    starsEl.innerHTML = '<span class="dim-star">✕</span>';
+    $('result-text').textContent = `${rem} block${rem === 1 ? '' : 's'} survived the burst. ` +
+      (currentLevel.hint || 'Aim for splitters and explosives to chain reactions.');
+    $('btn-next').classList.add('hidden');
+    AudioSys.failSnd();
+  }
+  $('result-score').textContent = `${sim.score.toLocaleString()} pts` + (sim.bestCombo > 1 ? ` · best combo ×${sim.bestCombo}` : '');
+  openScreen('screen-result');
+  refreshMenuProgress();
+}
+
+// ---------------- level select ----------------
+function buildLevelGrid() {
+  const grid = $('level-grid'); grid.innerHTML = '';
+  for (const l of LEVELS) {
+    const locked = l.id > progress.unlocked;
+    const btn = document.createElement('button');
+    btn.className = 'level-btn' + (locked ? ' locked' : '');
+    const stars = progress.stars[l.id] || 0;
+    btn.innerHTML = locked
+      ? `<span class="lvl-lock">🔒</span><span class="lvl-num">${l.id}</span><span class="lvl-name">Locked</span>`
+      : `<span class="lvl-num">${l.id}</span><span class="lvl-name">${l.name}</span><span class="lvl-stars">${'★'.repeat(stars)}${'<span style="opacity:.3">★</span>'.repeat(3 - stars)}</span>`;
+    if (!locked) btn.addEventListener('click', () => { AudioSys.ensure(); startLevel(l); });
+    grid.appendChild(btn);
+  }
+}
+// (lock glyph replaced below at runtime build — keep DOM text-only safe)
+
+// ---------------- block icons (procedural vector art) ----------------
+function rr(c, x, y, w, h, r) {
+  c.beginPath();
+  c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r); c.arcTo(x, y + w, x + w, y, r); c.closePath();
+}
+function poly(c, pts) { c.beginPath(); c.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < pts.length; i++) c.lineTo(pts[i][0], pts[i][1]); c.closePath(); }
+function star5(c, rOuter, rInner) {
+  c.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const r = i % 2 ? rInner : rOuter, a = -Math.PI / 2 + (i * Math.PI) / 5;
+    const x = Math.cos(a) * r, y = Math.sin(a) * r;
+    i ? c.lineTo(x, y) : c.moveTo(x, y);
+  }
+  c.closePath();
+}
+// Stroke-first icon painter: white halo pass, then dark ink pass, for contrast on any block colour.
+function drawIcon(c, icon, s, time = 0, seed = 0) {
+  const P = (fn, fill = false) => {
+    for (const [style, lw, mode] of [['rgba(255,255,255,0.95)', s * 0.30, 'stroke'], ['rgba(26,12,48,0.78)', s * 0.17, 'stroke']]) {
+      c.strokeStyle = style; c.fillStyle = 'rgba(26,12,48,0.78)'; c.lineWidth = lw; c.lineJoin = 'round'; c.lineCap = 'round';
+      c.beginPath(); fn();
+      if (mode === 'stroke') { c.stroke(); if (fill) { c.fillStyle = style === 'rgba(255,255,255,0.95)' ? 'rgba(255,255,255,0.95)' : 'rgba(26,12,48,0.78)'; c.fill(); } }
+    }
+  };
+  const line = (x1, y1, x2, y2) => P(() => { c.moveTo(x1 * s, y1 * s); c.lineTo(x2 * s, y2 * s); });
+  const circle = (r, fill = false) => P(() => c.arc(0, 0, r * s, 0, Math.PI * 2), fill);
+  const arrow = (deg, len = 0.62) => {
+    const a = (deg * Math.PI) / 180, dx = Math.sin(a), dy = -Math.cos(a);
+    P(() => {
+      c.moveTo(-dx * len * 0.5 * s, -dy * len * 0.5 * s); c.lineTo(dx * len * 0.5 * s, dy * len * 0.5 * s);
+      const px = -dy, py = dx;
+      c.moveTo(dx * len * 0.5 * s, dy * len * 0.5 * s);
+      c.lineTo((dx * len * 0.5 - px * 0.22) * s, (dy * len * 0.5 - py * 0.22) * s);
+      c.moveTo(dx * len * 0.5 * s, dy * len * 0.5 * s);
+      c.lineTo((dx * len * 0.5 + px * 0.22) * s, (dy * len * 0.5 + py * 0.22) * s);
+    });
+  };
+  switch (icon) {
+    case 'shard': P(() => { poly(c, [[-0.5, 0.35], [-0.1, -0.55], [0.3, 0.2], [0.55, -0.3], [0.5, 0.45]].map(p => [p[0] * s, p[1] * s])); }, true); break;
+    case 'grid': [-0.26, 0.26].forEach(x => [-0.26, 0.26].forEach(y => P(() => rr(c, (x - 0.2) * s, (y - 0.2) * s, 0.4 * s, 0.4 * s, 0.08 * s)))); break;
+    case 'wood': P(() => rr(c, -0.55 * s, -0.4 * s, 1.1 * s, 0.8 * s, 0.12 * s)); line(-0.55, -0.05, 0.55, -0.05); line(-0.2, -0.4, -0.15, -0.05); line(0.25, -0.05, 0.2, -0.4); break;
+    case 'brick': P(() => rr(c, -0.55 * s, -0.42 * s, 1.1 * s, 0.84 * s, 0.08 * s)); line(-0.55, 0, 0.55, 0); line(-0.18, -0.42, -0.18, 0); line(0.18, 0, 0.18, 0.42); break;
+    case 'stone': case 'obsidian': case 'titan':
+      P(() => { poly(c, [[-0.55, 0.3], [-0.35, -0.4], [0.25, -0.5], [0.55, 0.05], [0.35, 0.45]].map(p => [p[0] * s, p[1] * s])); });
+      line(-0.35, -0.4, -0.05, 0.05); line(-0.05, 0.05, 0.35, 0.45); line(-0.05, 0.05, 0.55, 0.05); break;
+    case 'iron': case 'steel': P(() => rr(c, -0.5 * s, -0.5 * s, s, s, 0.14 * s)); line(-0.5, -0.16, 0.5, -0.16); line(-0.5, 0.18, 0.5, 0.18); circle(0.13); break;
+    case 'diamond': case 'gem':
+      P(() => { poly(c, [[-0.55, -0.15], [-0.2, -0.5], [0.2, -0.5], [0.55, -0.15], [0, 0.55]].map(p => [p[0] * s, p[1] * s])); }, true);
+      line(-0.55, -0.15, 0.55, -0.15); line(-0.2, -0.5, 0, -0.15); line(0.2, -0.5, 0, -0.15); line(0, -0.15, 0, 0.55); break;
+    case 'bomb': circle(0.42); P(() => { c.moveTo(0.1 * s, -0.42 * s); c.quadraticCurveTo(0.3 * s, -0.62 * s, 0.48 * s, -0.55 * s); }); line(0.55, -0.62, 0.68, -0.5); line(0.62, -0.7, 0.68, -0.5); break;
+    case 'tnt': P(() => rr(c, -0.45 * s, -0.5 * s, 0.9 * s, s, 0.08 * s), true); P(() => rr(c, -0.45 * s, -0.5 * s, 0.9 * s, s, 0.08 * s)); line(-0.45, -0.18, 0.45, -0.18); line(-0.45, 0.18, 0.45, 0.18); break;
+    case 'cluster': circle(0.34); circle(0.13); [[-0.55, -0.4], [0.55, -0.35], [-0.5, 0.45], [0.52, 0.42]].forEach(([x, y]) => P(() => { c.arc(x * s, y * s, 0.14 * s, 0, Math.PI * 2); }, true)); break;
+    case 'rocket': P(() => { c.moveTo(0, -0.6 * s); c.quadraticCurveTo(0.32 * s, -0.2 * s, 0.26 * s, 0.35 * s); c.lineTo(-0.26 * s, 0.35 * s); c.quadraticCurveTo(-0.32 * s, -0.2 * s, 0, -0.6 * s); }); line(-0.26, 0.35, -0.5, 0.6); line(0.26, 0.35, 0.5, 0.6); circle(0.13); break;
+    case 'mortar': P(() => rr(c, -0.18 * s, -0.55 * s, 0.36 * s, 0.75 * s, 0.06 * s)); line(-0.45, 0.2, 0.45, 0.2); line(-0.45, 0.45, 0.45, 0.45); break;
+    case 'nova': P(() => star5(c, 0.62 * s, 0.3 * s), true); break;
+    case 'quake': P(() => { c.moveTo(-0.6 * s, -0.3 * s); c.lineTo(-0.25 * s, 0.05 * s); c.lineTo(-0.05 * s, -0.15 * s); c.lineTo(0.15 * s, 0.2 * s); c.lineTo(0.35 * s, -0.1 * s); c.lineTo(0.6 * s, 0.25 * s); }); break;
+    case 'singularity': circle(0.3, true); P(() => c.arc(0, 0, 0.52 * s, time * 2, time * 2 + 4.2)); break;
+    case 'split': circle(0.15, true); arrow(-40, 0.55); arrow(0, 0.6); arrow(40, 0.55); break;
+    case 'fork': circle(0.14, true); arrow(-75, 0.55); arrow(75, 0.55); break;
+    case 'swarm': circle(0.16, true); for (let i = 0; i < 8; i++) { const a = (i / 8) * Math.PI * 2; P(() => { c.arc(Math.cos(a) * 0.42 * s, Math.sin(a) * 0.42 * s, 0.09 * s, 0, Math.PI * 2); }, true); } break;
+    case 'hail': for (let r = 0; r < 3; r++) for (let col = 0; col < 3; col++) P(() => { c.arc((col - 1) * 0.34 * s, (r - 1) * 0.34 * s, 0.11 * s, 0, Math.PI * 2); }, true); break;
+    case 'phoenix': P(() => { c.moveTo(-0.5 * s, 0.3 * s); c.quadraticCurveTo(-0.1 * s, -0.55 * s, 0.35 * s, -0.3 * s); c.quadraticCurveTo(0.05 * s, 0.05 * s, 0.5 * s, 0.35 * s); c.quadraticCurveTo(0.1 * s, 0.5 * s, -0.5 * s, 0.3 * s); }); break;
+    case 'mirror-bslash': line(-0.55, -0.55, 0.55, 0.55); line(-0.55, 0.1, -0.15, -0.3); line(0.15, 0.3, 0.55, -0.05); break;
+    case 'mirror-slash': line(-0.55, 0.55, 0.55, -0.55); line(-0.3, -0.15, 0.1, 0.55); line(-0.05, -0.55, 0.3, -0.15); break;
+    case 'deflect-up': arrow(0); break;
+    case 'deflect-down': arrow(180); break;
+    case 'deflect-left': arrow(-90); break;
+    case 'deflect-right': arrow(90); break;
+    case 'bumper': circle(0.5); circle(0.3); circle(0.11, true); break;
+    case 'prism': P(() => { poly(c, [[0, -0.55 * s], [0.55 * s, 0.45 * s], [-0.55 * s, 0.45 * s]]); }); line(-0.3, -0.1, 0.3, 0.15); break;
+    case 'dice': P(() => rr(c, -0.45 * s, -0.45 * s, 0.9 * s, 0.9 * s, 0.14 * s)); [[-0.22, -0.22], [0.22, 0.22], [0, 0], [-0.22, 0.22], [0.22, -0.22]].forEach(([x, y]) => P(() => { c.arc(x * s, y * s, 0.09 * s, 0, Math.PI * 2); }, true)); break;
+    case 'reverse': P(() => { c.arc(0, 0, 0.38 * s, Math.PI * 0.15, Math.PI * 1.7); }); arrow(90, 0.3); break;
+    case 'portal': P(() => { c.ellipse(0, 0, 0.34 * s, 0.55 * s, 0, 0, Math.PI * 2); }); P(() => c.arc(0, 0, 0.3 * s, time * 2 + seed, time * 2 + seed + 3.6)); P(() => c.arc(0, 0, 0.16 * s, -time * 3, -time * 3 + 3)); break;
+    case 'gate': P(() => { c.moveTo(-0.35 * s, -0.42 * s); c.lineTo(0.08 * s, 0); c.lineTo(-0.35 * s, 0.42 * s); }); P(() => { c.moveTo(0.12 * s, -0.42 * s); c.lineTo(0.55 * s, 0); c.lineTo(0.12 * s, 0.42 * s); }); break;
+    case 'ice': for (let i = 0; i < 3; i++) { const a = (i * Math.PI) / 3; line(-Math.cos(a) * 0.55, -Math.sin(a) * 0.55, Math.cos(a) * 0.55, Math.sin(a) * 0.55); } break;
+    case 'snow': for (let i = 0; i < 3; i++) { const a = (i * Math.PI) / 3 + 0.4; line(-Math.cos(a) * 0.55, -Math.sin(a) * 0.55, Math.cos(a) * 0.55, Math.sin(a) * 0.55); const ex = Math.cos(a) * 0.4, ey = Math.sin(a) * 0.4; line(ex, ey, ex + 0.16 * Math.cos(a + 0.7), ey + 0.16 * Math.sin(a + 0.7)); line(ex, ey, ex + 0.16 * Math.cos(a - 0.7), ey + 0.16 * Math.sin(a - 0.7)); } break;
+    case 'flame': P(() => { c.moveTo(0, -0.58 * s); c.quadraticCurveTo(0.45 * s, -0.05 * s, 0.32 * s, 0.32 * s); c.quadraticCurveTo(0.2 * s, 0.55 * s, -0.05 * s, 0.5 * s); c.quadraticCurveTo(-0.42 * s, 0.42 * s, -0.28 * s, 0.02 * s); c.quadraticCurveTo(-0.15 * s, -0.2 * s, 0, -0.58 * s); }, true); break;
+    case 'bolt': P(() => { poly(c, [[0.12, -0.6], [-0.3, 0.12], [-0.02, 0.12], [-0.12, 0.6], [0.32, -0.12], [0.04, -0.12]].map(p => [p[0] * s, p[1] * s])); }, true); break;
+    case 'venom': case 'acid': P(() => { c.moveTo(0, -0.58 * s); c.quadraticCurveTo(0.42 * s, 0.05 * s, 0.3 * s, 0.38 * s); c.quadraticCurveTo(0.14 * s, 0.58 * s, 0, 0.58 * s); c.quadraticCurveTo(-0.3 * s, 0.45 * s, -0.2 * s, 0.1 * s); c.quadraticCurveTo(-0.12 * s, -0.12 * s, 0, -0.58 * s); }); circle(0.1); break;
+    case 'plasma': circle(0.2, true); P(() => { c.ellipse(0, 0, 0.55 * s, 0.22 * s, 0.5, 0, Math.PI * 2); }); break;
+    case 'emp': circle(0.12, true); [0.3, 0.48].forEach(r => P(() => c.arc(0, 0.1 * s, r * s, Math.PI * 1.15, Math.PI * 1.85))); break;
+    case 'sun': circle(0.3); for (let i = 0; i < 8; i++) { const a = (i / 8) * Math.PI * 2; line(Math.cos(a) * 0.42, Math.sin(a) * 0.42, Math.cos(a) * 0.6, Math.sin(a) * 0.6); } break;
+    case 'domino': P(() => rr(c, -0.3 * s, -0.55 * s, 0.42 * s, 1.05 * s, 0.06 * s)); arrow(55, 0.4); break;
+    case 'chain': P(() => { c.ellipse(-0.2 * s, 0, 0.32 * s, 0.2 * s, 0.6, 0, Math.PI * 2); }); P(() => { c.ellipse(0.2 * s, 0, 0.32 * s, 0.2 * s, 0.6, 0, Math.PI * 2); }); break;
+    case 'magnet': P(() => { c.beginPath(); c.arc(0, -0.08 * s, 0.38 * s, Math.PI, 0, false); c.lineTo(0.38 * s, 0.45 * s); c.moveTo(-0.38 * s, 0.08 * s); c.lineTo(-0.38 * s, 0.45 * s); }); line(-0.38, 0.2, -0.38, 0.2); break;
+    case 'honey': P(() => { for (let i = 0; i < 6; i++) { const a = Math.PI / 3 * i + 0.5; const x = Math.cos(a) * 0.5 * s, y = Math.sin(a) * 0.5 * s; i ? c.lineTo(x, y) : c.moveTo(x, y); } c.closePath(); }); circle(0.16); break;
+    case 'sponge': P(() => rr(c, -0.52 * s, -0.42 * s, 1.04 * s, 0.84 * s, 0.22 * s)); [[-0.25, -0.15], [0.2, 0.1], [0.05, -0.25], [-0.1, 0.22]].forEach(([x, y]) => P(() => { c.arc(x * s, y * s, 0.1 * s, 0, Math.PI * 2); })); break;
+    case 'clock': circle(0.52); line(0, 0, 0, -0.34); line(0, 0, 0.26, 0.14); break;
+    case 'skull': circle(0.42); P(() => rr(c, -0.24 * s, 0.18 * s, 0.48 * s, 0.34 * s, 0.06 * s)); [[-0.18, -0.05], [0.18, -0.05]].forEach(([x, y]) => P(() => { c.arc(x * s, y * s, 0.11 * s, 0, Math.PI * 2); }, true)); break;
+    case 'orb': circle(0.48); circle(0.28); break;
+    case 'star': P(() => star5(c, 0.58 * s, 0.26 * s), true); break;
+    case 'chest': P(() => rr(c, -0.52 * s, -0.05 * s, 1.04 * s, 0.5 * s, 0.08 * s)); P(() => { c.arc(0, -0.05 * s, 0.52 * s, Math.PI, 0); }); circle(0.12, true); break;
+    case 'key': circle(0.24); line(0.2, 0.18, 0.5, 0.48); line(0.34, 0.32, 0.52, 0.3); line(0.44, 0.42, 0.62, 0.4); break;
+    case 'lock': P(() => rr(c, -0.4 * s, -0.05 * s, 0.8 * s, 0.6 * s, 0.1 * s), true); P(() => { c.arc(0, -0.05 * s, 0.28 * s, Math.PI, 0); }); circle(0.12, true); break;
+    case 'crown': P(() => { poly(c, [[-0.55, 0.35], [-0.55, -0.25], [-0.25, 0.05], [0, -0.4], [0.25, 0.05], [0.55, -0.25], [0.55, 0.35]].map(p => [p[0] * s, p[1] * s])); }, true); line(-0.55, 0.35, 0.55, 0.35); break;
+    case 'heart':
+      P(() => { c.moveTo(0, 0.5 * s); c.bezierCurveTo(-0.65 * s, 0.05 * s, -0.4 * s, -0.5 * s, 0, -0.2 * s); c.bezierCurveTo(0.4 * s, -0.5 * s, 0.65 * s, 0.05 * s, 0, 0.5 * s); }, true); break;
+    case 'shield': P(() => { c.moveTo(0, -0.58 * s); c.lineTo(0.48 * s, -0.38 * s); c.lineTo(0.48 * s, 0.08 * s); c.quadraticCurveTo(0.48 * s, 0.42 * s, 0, 0.6 * s); c.quadraticCurveTo(-0.48 * s, 0.42 * s, -0.48 * s, 0.08 * s); c.lineTo(-0.48 * s, -0.38 * s); c.closePath(); }); break;
+    case 'regen': circle(0.5); line(0, -0.3, 0, 0.3); line(-0.3, 0, 0.3, 0); break;
+    case 'ghost': P(() => { c.moveTo(-0.42 * s, 0.5 * s); c.lineTo(-0.42 * s, -0.05 * s); c.quadraticCurveTo(-0.42 * s, -0.5 * s, 0, -0.5 * s); c.quadraticCurveTo(0.42 * s, -0.5 * s, 0.42 * s, -0.05 * s); c.lineTo(0.42 * s, 0.5 * s); c.lineTo(0.2 * s, 0.32 * s); c.lineTo(0, 0.5 * s); c.lineTo(-0.2 * s, 0.32 * s); c.closePath(); }); [[-0.15, -0.1], [0.15, -0.1]].forEach(([x, y]) => P(() => { c.arc(x * s, y * s, 0.07 * s, 0, Math.PI * 2); }, true)); break;
+    case 'core': P(() => { for (let i = 0; i < 6; i++) { const a = Math.PI / 3 * i + 0.5; const x = Math.cos(a) * 0.55 * s, y = Math.sin(a) * 0.55 * s; i ? c.lineTo(x, y) : c.moveTo(x, y); } c.closePath(); }); circle(0.22, true); break;
+    default: circle(0.4);
+  }
+}
+
+// ---------------- block rendering ----------------
+function drawBlockShape(c, def, x, y, w, h, o = {}) {
+  const { time = 0, hp = def.hp, maxHp = def.hp, shield = 0, flash = 0, lockedActive = false, phased = false, burn = false, poison = false, chill = false, disabled = false, seed = 0 } = o;
+  const fx = def.fx;
+  c.save();
+  if (phased) c.globalAlpha = 0.32;
+  const cx = x + w / 2, cy = y + h / 2;
+  if (fx.gate) {
+    c.globalAlpha *= 0.9;
+    const g = c.createLinearGradient(x, y, x + w, y + h);
+    g.addColorStop(0, def.color[0] + '55'); g.addColorStop(1, def.color[1] + '44');
+    rr(c, x, y, w, h, 12); c.fillStyle = g; c.fill();
+    c.setLineDash([8, 6]); c.lineDashOffset = -time * 30;
+    c.strokeStyle = def.color[0]; c.lineWidth = 3; c.stroke(); c.setLineDash([]);
+  } else if (fx.portal) {
+    const g = c.createRadialGradient(cx, cy, 4, cx, cy, w * 0.7);
+    g.addColorStop(0, '#05020f'); g.addColorStop(0.75, def.color[1]); g.addColorStop(1, def.color[0]);
+    rr(c, x, y, w, h, 14); c.fillStyle = g; c.fill();
+    c.strokeStyle = 'rgba(255,255,255,0.5)'; c.lineWidth = 2.5; c.stroke();
+  } else {
+    const g = c.createLinearGradient(x, y, x + w * 0.4, y + h);
+    g.addColorStop(0, def.color[0]); g.addColorStop(1, def.color[1]);
+    rr(c, x, y, w, h, 12); c.fillStyle = g; c.fill();
+    c.strokeStyle = burn ? '#ffb52e' : 'rgba(255,255,255,0.45)'; c.lineWidth = burn ? 4 : 2.5; c.stroke();
+    // top sheen
+    rr(c, x + 5, y + 4, w - 10, h * 0.32, 9);
+    c.fillStyle = 'rgba(255,255,255,0.20)'; c.fill();
+    if (chill) { rr(c, x + 2, y + 2, w - 4, h - 4, 11); c.strokeStyle = '#a8ecff'; c.lineWidth = 3; c.stroke(); }
+    if (def.utility) { // mirrors/deflectors: metallic sheen band
+      c.save(); rr(c, x, y, w, h, 12); c.clip();
+      const mg = c.createLinearGradient(x, y + h, x + w, y);
+      mg.addColorStop(0.35, 'rgba(255,255,255,0)'); mg.addColorStop(0.5, 'rgba(255,255,255,0.35)'); mg.addColorStop(0.65, 'rgba(255,255,255,0)');
+      c.fillStyle = mg; c.fillRect(x, y, w, h); c.restore();
+    }
+  }
+  // icon
+  c.save(); c.translate(cx, cy);
+  drawIcon(c, def.icon, Math.min(w, h) * 0.42, time, seed);
+  c.restore();
+  if (disabled) {
+    c.globalAlpha *= 0.75;
+    rr(c, x, y, w, h, 12); c.fillStyle = 'rgba(90,90,110,0.45)'; c.fill();
+    c.strokeStyle = '#8ab8ff'; c.lineWidth = 4;
+    c.beginPath(); c.moveTo(x + 10, y + h - 10); c.lineTo(x + w - 10, y + 10); c.stroke();
+    c.fillStyle = '#dfeaff'; c.font = `800 ${Math.round(h * 0.2)}px system-ui`; c.textAlign = 'center';
+    c.fillText('EMP', cx, y + h - 8);
+  }
+  if (flash > 0) { rr(c, x, y, w, h, 12); c.fillStyle = `rgba(255,255,255,${clamp(flash, 0, 0.12) / 0.12 * 0.75})`; c.fill(); }
+  if (poison) {
+    c.fillStyle = 'rgba(140,255,90,0.85)';
+    [[0.25, 0.78], [0.5, 0.85], [0.75, 0.78]].forEach(([px, py]) => { c.beginPath(); c.arc(x + w * px, y + h * py, 4, 0, Math.PI * 2); c.fill(); });
+  }
+  if (lockedActive) {
+    rr(c, x, y, w, h, 12); c.fillStyle = 'rgba(30,28,40,0.38)'; c.fill();
+    c.save(); c.translate(x + w - 16, y + 16); c.scale(0.45, 0.45);
+    c.strokeStyle = '#fff'; c.lineWidth = 5; rr(c, -16, -2, 32, 28, 6); c.stroke();
+    c.beginPath(); c.arc(0, -2, 11, Math.PI, 0); c.stroke(); c.restore();
+  }
+  // hp badge
+  if (!def.utility && maxHp > 1) {
+    const txt = `${Math.max(0, Math.ceil(hp))}`;
+    c.font = `800 ${Math.round(h * 0.24)}px system-ui`;
+    const tw = c.measureText(txt).width + 12;
+    rr(c, x + 4, y + 4, tw, h * 0.32, 8); c.fillStyle = 'rgba(8,4,24,0.62)'; c.fill();
+    c.fillStyle = '#fff'; c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillText(txt, x + 4 + tw / 2, y + 4 + h * 0.17);
+    c.textBaseline = 'alphabetic';
+  }
+  if (shield > 0) {
+    c.font = `800 ${Math.round(h * 0.22)}px system-ui`;
+    const txt = `S${shield}`;
+    const tw = c.measureText(txt).width + 12;
+    rr(c, x + w - tw - 4, y + 4, tw, h * 0.3, 8); c.fillStyle = 'rgba(30,80,220,0.75)'; c.fill();
+    c.strokeStyle = '#a8c8ff'; c.lineWidth = 2; c.stroke();
+    c.fillStyle = '#fff'; c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillText(txt, x + w - tw / 2 - 4, y + 4 + h * 0.16);
+    c.textBaseline = 'alphabetic';
+  }
+  c.restore();
+}
+function isPhasedOff(b, time) {
+  if (!b.def.fx.phasing) return false;
+  const cyc = b.def.fx.phasing.onSec + b.def.fx.phasing.offSec;
+  return ((time + b.pulsePhase) % cyc) >= b.def.fx.phasing.onSec;
+}
+
+// ---------------- main render ----------------
+function render(nowMs) {
+  const t = nowMs / 1000;
+  ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
+  ctx.clearRect(0, 0, view.w, view.h);
+  // background (generated nebula art), cover-fit
+  if (bgImg.complete && bgImg.naturalWidth) {
+    const s = Math.max(view.w / bgImg.naturalWidth, view.h / bgImg.naturalHeight);
+    ctx.drawImage(bgImg, (view.w - bgImg.naturalWidth * s) / 2, (view.h - bgImg.naturalHeight * s) / 2, bgImg.naturalWidth * s, bgImg.naturalHeight * s);
+  } else {
+    const g = ctx.createLinearGradient(0, 0, 0, view.h);
+    g.addColorStop(0, '#1b0b44'); g.addColorStop(1, '#0b0620'); ctx.fillStyle = g; ctx.fillRect(0, 0, view.w, view.h);
+  }
+  ctx.fillStyle = 'rgba(5,2,18,0.35)'; ctx.fillRect(0, 0, view.w, view.h);
+
+  ctx.save();
+  ctx.translate(view.ox, view.oy);
+  ctx.scale(view.scale, view.scale);
+  if (shake > 0.2) { ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake); shake *= 0.88; }
+
+  // field frame
+  rr(ctx, 0, 0, FIELD_W, FIELD_H, 18);
+  ctx.fillStyle = 'rgba(10,6,32,0.55)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(120,220,255,0.75)'; ctx.lineWidth = 3; ctx.stroke();
+  // grid dots
+  ctx.fillStyle = 'rgba(160,180,255,0.13)';
+  for (let cx = 1; cx < FIELD_W; cx += CELL) for (let cy = GRID_TOP; cy < FIELD_H; cy += CELL) {
+    ctx.beginPath(); ctx.arc(cx, cy, 2.4, 0, Math.PI * 2); ctx.fill();
+  }
+  // drain strip at bottom
+  const dg = ctx.createLinearGradient(0, FIELD_H - 26, 0, FIELD_H);
+  dg.addColorStop(0, 'rgba(255,60,90,0)'); dg.addColorStop(1, 'rgba(255,60,90,0.30)');
+  ctx.fillStyle = dg; ctx.fillRect(4, FIELD_H - 26, FIELD_W - 8, 22);
+
+  // twinkling stars inside field
+  for (const st of stars) {
+    ctx.globalAlpha = 0.35 + 0.35 * Math.sin(t * 1.7 + st.p);
+    ctx.fillStyle = '#cfe8ff'; ctx.beginPath(); ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  if (!sim) { ctx.restore(); return; }
+
+  // aim preview
+  if (sim.phase === 'aim' && screen === 'game' && !paused) {
+    const pts = previewTrajectory(sim.blocks, aimAngle, 6);
+    if (pts.length > 1) {
+      ctx.save();
+      ctx.setLineDash([12, 10]); ctx.lineDashOffset = -t * 60;
+      ctx.strokeStyle = 'rgba(140,240,255,0.95)'; ctx.lineWidth = 3.5; ctx.lineCap = 'round';
+      ctx.shadowColor = '#5ce1ff'; ctx.shadowBlur = 10;
+      ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
+      for (const p of pts.slice(1)) ctx.lineTo(p.x, p.y);
+      ctx.stroke(); ctx.setLineDash([]);
+      for (const p of pts.slice(1, -1)) { ctx.beginPath(); ctx.arc(p.x, p.y, 6, 0, Math.PI * 2); ctx.strokeStyle = 'rgba(255,210,63,0.9)'; ctx.lineWidth = 3; ctx.stroke(); }
+      ctx.restore();
+    }
+  }
+
+  // blocks
+  for (const b of sim.blocks) {
+    if (!b.alive) continue;
+    drawBlockShape(ctx, b.def, b.x, b.y, b.w, b.h, {
+      time: t, hp: b.hp, maxHp: b.maxHp, shield: b.shield, flash: b.flashT,
+      lockedActive: b.locked && !sim.unlocked, phased: isPhasedOff(b, sim.time),
+      burn: b.burnT > 0, poison: b.poisonT > 0 || b.acidT > 0, chill: b.chillT > 0,
+      disabled: b.disabled, seed: b.uid,
+    });
+  }
+
+  // zap lines
+  for (const z of zapLines) {
+    ctx.save(); ctx.globalAlpha = clamp(z.life / 0.18, 0, 1);
+    ctx.strokeStyle = '#ffe88a'; ctx.lineWidth = 3.5; ctx.shadowColor = '#ffd23f'; ctx.shadowBlur = 12;
+    ctx.beginPath(); ctx.moveTo(z.x1, z.y1);
+    const mx = (z.x1 + z.x2) / 2 + (Math.random() - 0.5) * 26, my = (z.y1 + z.y2) / 2 + (Math.random() - 0.5) * 26;
+    ctx.lineTo(mx, my); ctx.lineTo(z.x2, z.y2); ctx.stroke(); ctx.restore();
+  }
+
+  // balls (glow + core) with trails handled by particles
+  for (const ball of sim.balls) {
+    ctx.save();
+    ctx.shadowColor = '#ffb52e'; ctx.shadowBlur = 16;
+    const g = ctx.createRadialGradient(ball.x - 3, ball.y - 3, 1, ball.x, ball.y, BALL_R + 2);
+    g.addColorStop(0, '#ffffff'); g.addColorStop(0.55, '#ffe29a'); g.addColorStop(1, '#ff9a3d');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(ball.x, ball.y, BALL_R, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+
+  // particles / rings / floaters
+  for (const p of particles) {
+    ctx.globalAlpha = clamp(p.life / p.maxLife, 0, 1);
+    ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  for (const r of rings) {
+    const k = 1 - r.life / r.maxLife;
+    ctx.globalAlpha = (1 - k) * 0.9;
+    ctx.strokeStyle = r.color; ctx.lineWidth = 5 * (1 - k) + 1;
+    ctx.beginPath(); ctx.arc(r.x, r.y, 8 + r.r * k * 0.55, 0, Math.PI * 2); ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  for (const f of floaters) {
+    ctx.globalAlpha = clamp(f.life / 1.15, 0, 1);
+    ctx.font = `900 ${f.size}px system-ui`; ctx.textAlign = 'center';
+    ctx.strokeStyle = 'rgba(10,4,24,0.8)'; ctx.lineWidth = 5; ctx.strokeText(f.text, f.x, f.y);
+    ctx.fillStyle = f.color; ctx.fillText(f.text, f.x, f.y);
+  }
+  ctx.globalAlpha = 1;
+
+  // shooter
+  drawShooter(t);
+  ctx.restore();
+}
+
+function drawShooter(t) {
+  const recoilPx = recoil; recoil = Math.max(0, recoil - 0.6);
+  ctx.save();
+  ctx.translate(SHOOTER.x, SHOOTER.y);
+  // platform
+  ctx.fillStyle = '#2a1a5e';
+  ctx.beginPath(); ctx.ellipse(0, 26, 62, 18, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(150,220,255,0.8)'; ctx.lineWidth = 3; ctx.stroke();
+  // queued balls arc (visual only)
+  if (sim && sim.phase === 'aim') {
+    const q = Math.min(sim.pending, 9);
+    for (let i = 0; i < q; i++) {
+      const a = Math.PI * (0.15 + 0.7 * (i / Math.max(1, q - 1 || 1)));
+      const bx = Math.cos(a) * 84, by = 26 - Math.sin(a) * 30;
+      ctx.fillStyle = '#ffe29a'; ctx.beginPath(); ctx.arc(bx, by, 7, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(120,60,10,0.6)'; ctx.lineWidth = 1.5; ctx.stroke();
+    }
+  }
+  // barrel
+  const a = (sim && sim.phase === 'firing' ? sim.aimAngle : aimAngle) * Math.PI / 180;
+  ctx.rotate(a);
+  ctx.translate(0, recoilPx);
+  const bg = ctx.createLinearGradient(-14, 10, 14, -44);
+  bg.addColorStop(0, '#7a5cff'); bg.addColorStop(1, '#3d2a8f');
+  rr(ctx, -15, -52, 30, 62, 12); ctx.fillStyle = bg; ctx.fill();
+  ctx.strokeStyle = 'rgba(200,180,255,0.9)'; ctx.lineWidth = 2.5; ctx.stroke();
+  ctx.beginPath(); ctx.arc(0, -52, 13, 0, Math.PI * 2); ctx.fillStyle = '#241058'; ctx.fill();
+  ctx.strokeStyle = '#5ce1ff'; ctx.stroke();
+  ctx.restore();
+  ctx.save();
+  ctx.translate(SHOOTER.x, SHOOTER.y);
+  ctx.fillStyle = '#ffd23f'; ctx.beginPath(); ctx.arc(0, 0, 11, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#fff3c4'; ctx.beginPath(); ctx.arc(-3, -3, 4, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+  void t;
+}
+
+// ---------------- HUD ----------------
+const hudCache = {};
+function setText(id, v) { if (hudCache[id] !== v) { hudCache[id] = v; $(id).textContent = v; } }
+function updateHUD() {
+  if (!sim) return;
+  setText('hud-blocks', String(remainingDestructible(sim)));
+  const ballsLeft = sim.phase === 'aim' ? sim.pending : sim.pending + sim.balls.length;
+  setText('hud-balls', String(ballsLeft));
+  setText('hud-score', sim.score.toLocaleString());
+  const comboEl = $('combo');
+  if (sim.combo > 1 && sim.phase === 'firing') {
+    comboEl.classList.remove('hidden');
+    setText('combo', `COMBO ×${sim.combo}`);
+  } else comboEl.classList.add('hidden');
+  $('aim-banner').classList.toggle('hidden', !(screen === 'game' && sim.phase === 'aim' && !paused));
+  if (sim.phase === 'aim') $('btn-launch').disabled = false;
+}
+
+// ---------------- encyclopedia ----------------
+let encyclopediaBuilt = false;
+function buildEncyclopedia() {
+  const famSel = $('illo-family');
+  if (!famSel.options.length) {
+    for (const f of ['All families', ...FAMILIES]) {
+      const op = document.createElement('option'); op.value = f; op.textContent = f; famSel.appendChild(op);
+    }
+  }
+  const render = () => {
+    const q = ($('illo-search').value || '').toLowerCase();
+    const fam = famSel.value;
+    const grid = $('illo-grid'); grid.innerHTML = '';
+    for (const def of BLOCKS) {
+      if (fam !== 'All families' && def.family !== fam) continue;
+      if (q && !(def.name.toLowerCase().includes(q) || def.desc.toLowerCase().includes(q) || def.family.toLowerCase().includes(q) || String(def.id) === q)) continue;
+      const card = document.createElement('div'); card.className = 'block-card';
+      const cvs = document.createElement('canvas'); cvs.width = 128; cvs.height = 128;
+      const c = cvs.getContext('2d');
+      drawBlockShape(c, def, 8, 8, 112, 112, { time: 0.8, hp: def.hp, maxHp: def.hp, shield: def.fx.shield || 0, seed: def.id });
+      card.appendChild(cvs);
+      const meta = [`#${def.id} ${def.family}`];
+      if (!def.utility) meta.push(`HP ${def.hp}${def.fx.shield ? ` + shield ${def.fx.shield}` : ''} · ${def.score}pts`);
+      else meta.push('Indestructible utility');
+      card.insertAdjacentHTML('beforeend',
+        `<div class="bc-name">${def.name}</div><div class="bc-meta">${meta.join(' · ')}</div><div class="bc-desc">${def.desc}</div>`);
+      grid.appendChild(card);
+    }
+    if (!grid.children.length) grid.innerHTML = '<p class="panel-note">No blocks match.</p>';
+  };
+  $('illo-search').oninput = render;
+  famSel.onchange = render;
+  if (!encyclopediaBuilt) { encyclopediaBuilt = true; render(); }
+  else render();
+}
+
+// ---------------- main loop ----------------
+let lastMs = 0;
+function frame(nowMs) {
+  requestAnimationFrame(frame);
+  if (!lastMs) lastMs = nowMs;
+  let dt = Math.min((nowMs - lastMs) / 1000, 0.1);
+  lastMs = nowMs;
+
+  if (sim && screen === 'game' && !paused && sim.phase !== 'done') {
+    if (sim.phase === 'firing') {
+      let budget = dt * SPEEDS[settings.speedIdx];
+      const h = 1 / 60;
+      let guard = 0;
+      while (budget > 0 && sim.phase !== 'done' && guard++ < 14) {
+        const stepDt = Math.min(h, budget);
+        stepSimulation(sim, stepDt);
+        budget -= stepDt;
+      }
+      // ball trails
+      for (const b of sim.balls) {
+        if (Math.random() < 0.7) particles.push({ x: b.x, y: b.y, vx: -b.vx * 0.05, vy: -b.vy * 0.05, life: 0.28, maxLife: 0.28, color: '#ffcf7a', size: 3.2 });
+      }
+    }
+    if (sim.phase === 'done' && !resultShown && resultTimer < 0) resultTimer = 0.75;
+  }
+  if (resultTimer > 0) {
+    resultTimer -= dt;
+    if (resultTimer <= 0) { resultTimer = -1; showResult(); }
+  }
+
+  // drain engine events into fx/audio
+  if (sim && sim.events.length) processEvents(sim.events.splice(0, sim.events.length));
+
+  // fx updates
+  const fdt = dt;
+  for (const p of particles) { p.x += p.vx * fdt; p.y += p.vy * fdt; p.vy += 320 * fdt; p.vx *= 0.985; p.life -= fdt; }
+  particles = particles.filter(p => p.life > 0);
+  for (const r of rings) r.life -= fdt;
+  rings = rings.filter(r => r.life > 0);
+  for (const f of floaters) { f.y -= 42 * fdt; f.life -= fdt; }
+  floaters = floaters.filter(f => f.life > 0);
+  for (const z of zapLines) z.life -= fdt;
+  zapLines = zapLines.filter(z => z.life > 0);
+
+  // burn ambience
+  if (sim) for (const b of sim.blocks) {
+    if (b.alive && b.burnT > 0 && Math.random() < 0.12)
+      particles.push({ x: b.cx + (Math.random() - 0.5) * b.w, y: b.y + 6, vx: (Math.random() - 0.5) * 40, vy: -120 - Math.random() * 80, life: 0.45, maxLife: 0.45, color: Math.random() < 0.5 ? '#ff9a3d' : '#ffd23f', size: 3.5 });
+  }
+
+  render(nowMs);
+  if (screen === 'game') updateHUD();
+}
+
+// ---------------- boot ----------------
+resize();
+resetSim(LEVELS[Math.min(progress.unlocked - 1, 34)] || LEVELS[0]);
+currentLevel = sim.level;
+refreshMenuProgress();
+requestAnimationFrame(frame);
+
+// debug/testing handle
+window.BBB = {
+  get sim() { return sim; },
+  get level() { return currentLevel; },
+  startLevel, launchSim, setAim, LEVELS, levelById,
+};
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}

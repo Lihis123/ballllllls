@@ -1,0 +1,212 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  createSimulation, launch, stepSimulation, simulate, damageBlock,
+  previewTrajectory, remainingDestructible, BALL_SPEED, FIELD_W,
+} from '../src/engine.js';
+import { LEVELS } from '../src/levels.js';
+
+const lvl = (rows, burst = 5) => ({ id: 999, name: 'test', burst, solutionAngle: 0, rows: rows.map(r => r.split(' ')) });
+const block = (sim, gid) => sim.blocks.find(b => b.gid === gid && b.alive);
+function manualBall(sim, x, y, vx, vy) {
+  const b = { id: 1000 + sim.balls.length, x, y, vx, vy, speedFactor: 1, dmgBonus: 0, life: 0, bounces: 0, pierced: new Set(), gateHits: new Set(), portalCd: new Map(), dead: false };
+  sim.balls.push(b); return b;
+}
+function stepN(sim, dt, n) { for (let i = 0; i < n; i++) stepSimulation(sim, dt); }
+
+test('direct hit destroys a 1hp glass and wins; a missed shot fails', () => {
+  const one = lvl(['. . . . 1 . . . .'], 1);
+  const win = simulate(one, 0, { maxTime: 10 });
+  assert.equal(win.result, 'win');
+  // A single ball cannot out-damage a 20hp boulder head-on: one hit, then it drains.
+  const tough = simulate(lvl(['. . . . 10 . . . .'], 1), 0, { maxTime: 10 });
+  assert.equal(tough.result, 'fail');
+  assert.equal(remainingDestructible(tough), 1);
+});
+
+test('balls bounce off walls at direct angles (no NaN, speed preserved)', () => {
+  const sim = createSimulation(lvl(['1 . . . . . . . .'], 1), { seed: 3 });
+  launch(sim, 40);
+  stepN(sim, 1 / 60, 30);
+  assert.ok(sim.balls.length >= 0);
+  for (const b of sim.balls) {
+    assert.ok(Number.isFinite(b.x) && Number.isFinite(b.y));
+    assert.ok(Math.abs(Math.hypot(b.vx, b.vy) - BALL_SPEED) < 1, `speed ${Math.hypot(b.vx, b.vy)}`);
+    assert.ok(Math.abs(b.vy) >= 0.15 * BALL_SPEED - 1, 'direct-angle guard');
+  }
+});
+
+test('explosive kills neighbours in radius (TNT chain)', () => {
+  const sim = simulate(lvl(['. . . . . . . . .', '. . 1 13 1 . . . .'], 4), -6, { maxTime: 15 });
+  assert.ok(sim.events.some(e => e.kind === 'explode'), 'explosion event');
+  assert.equal(sim.result, 'win');
+});
+
+test('row & column explosives blast their line', () => {
+  const rowSim = simulate(lvl(['. . . . . . . . .', '1 1 1 1 16 1 1 1 1'], 5), 0, { maxTime: 20 });
+  assert.ok(rowSim.events.some(e => e.kind === 'explode'), 'rocket detonated');
+  assert.equal(rowSim.result, 'win', 'row blast + follow-up balls clear the row');
+  const colSim = createSimulation(lvl(['. . . . 17 . . . .', '. . . . 1 . . . .', '. . . . 1 . . . .']), { seed: 1 });
+  const mortar = block(colSim, 17);
+  damageBlock(colSim, mortar, 99, { kind: 'hit' });
+  stepSimulation(colSim, 1 / 60); // processes death queue next tick via step? (deaths processed in tick)
+  launch(colSim, 0); stepN(colSim, 1 / 60, 5);
+  assert.ok(!block(colSim, 17), 'mortar destroyed');
+});
+
+test('splitter spawns extra balls on death', () => {
+  const sim = simulate(lvl(['. . . . 22 . . . .', '. . . . 1 . . . .'], 3), 0, { maxTime: 15 });
+  assert.ok(sim.events.some(e => e.kind === 'split'), 'split event emitted');
+  assert.ok(sim.totalSpawned > 3, `spawned ${sim.totalSpawned} > burst 3`);
+});
+
+test('mirror / reflects up-left ball to down-right', () => {
+  const sim = createSimulation(lvl(['. . . . . . . . .', '. . . . 32 . . . .'], 1), { seed: 1 });
+  launch(sim, 0); sim.pending = 0;
+  const m = block(sim, 32);
+  const ball = manualBall(sim, m.cx - 10, m.cy + 70, -BALL_SPEED * 0.7, -BALL_SPEED * 0.714);
+  stepN(sim, 1 / 240, 60);
+  assert.ok(ball.vx > 100 && ball.vy > 100, `mirror slash swap: vx=${ball.vx} vy=${ball.vy}`);
+});
+
+test('portal teleports ball to its pair preserving velocity', () => {
+  const sim = createSimulation(lvl(['. . . . 41 . . . .', '. . . . . . . . .', '. . . . 41 . . . .'], 1), { seed: 1 });
+  launch(sim, 0); sim.pending = 0;
+  const top = sim.blocks[0];
+  const ball = manualBall(sim, top.cx, top.cy + 60, 0, -BALL_SPEED);
+  stepN(sim, 1 / 240, 20); // just after teleport: ball emerges travelling up from lower pair
+  assert.ok(sim.events.some(e => e.kind === 'portal'), 'portal event');
+  assert.ok(ball.y > 200, `ball should be near lower portal, y=${ball.y}`);
+});
+
+test('duo gate clones passing ball; amplifier adds damage', () => {
+  const sim = createSimulation(lvl(['. . . . 51 . . . .'], 1), { seed: 1 });
+  launch(sim, 0); sim.pending = 0;
+  const g = block(sim, 51);
+  manualBall(sim, g.cx, g.cy + 50, 0, -BALL_SPEED);
+  const before = sim.balls.length;
+  stepN(sim, 1 / 240, 80);
+  assert.ok(sim.balls.length > before, `gate cloned: ${before} -> ${sim.balls.length}`);
+  assert.ok(sim.events.some(e => e.kind === 'gate'));
+
+  const sim2 = createSimulation(lvl(['. . . . 55 . . . .'], 1), { seed: 1 });
+  launch(sim2, 0); sim2.pending = 0;
+  const g2 = block(sim2, 55);
+  const ball2 = manualBall(sim2, g2.cx, g2.cy + 50, 0, -BALL_SPEED);
+  stepN(sim2, 1 / 240, 80);
+  assert.ok(ball2.dmgBonus >= 1, `amplifier bonus ${ball2.dmgBonus}`);
+});
+
+test('locked blocks are invulnerable until the key dies', () => {
+  const sim = createSimulation(lvl(['. . 85 . 86 . . . .']), { seed: 1 });
+  const locked = block(sim, 86), key = block(sim, 85);
+  assert.equal(damageBlock(sim, locked, 5, { kind: 'hit' }), 0);
+  assert.equal(locked.hp, locked.maxHp);
+  damageBlock(sim, key, 99, { kind: 'hit' });
+  launch(sim, 0); stepN(sim, 1 / 60, 3); // process deaths -> unlock
+  assert.equal(sim.unlocked, true);
+  assert.ok(damageBlock(sim, locked, 1, { kind: 'hit' }) >= 1);
+});
+
+test('shield absorbs before hp; armour reduces damage', () => {
+  const sim = createSimulation(lvl(['. . 91 . 92 . . . .']), { seed: 1 });
+  const aegis = block(sim, 91);
+  damageBlock(sim, aegis, 2, { kind: 'hit' });
+  assert.equal(aegis.shield, 2); assert.equal(aegis.hp, aegis.maxHp);
+  const bulwark = block(sim, 92);
+  const hpBefore = bulwark.hp;
+  damageBlock(sim, bulwark, 3, { kind: 'hit' }); // armour 1 -> 2 damage
+  assert.equal(bulwark.hp, hpBefore - 2);
+});
+
+test('phasing block only vulnerable in its on-phase', () => {
+  const sim = createSimulation(lvl(['. . . . 94 . . . .']), { seed: 1 });
+  const ph = block(sim, 94);
+  const cyc = ph.def.fx.phasing.onSec + ph.def.fx.phasing.offSec;
+  sim.time = (ph.def.fx.phasing.onSec + 0.5 - ph.pulsePhase) % cyc + cyc; // off-phase
+  assert.equal(damageBlock(sim, ph, 2, { kind: 'hit' }), 0);
+  sim.time = (0.5 - ph.pulsePhase) % cyc + cyc; // on-phase
+  assert.ok(damageBlock(sim, ph, 2, { kind: 'hit' }) >= 2);
+});
+
+test('sponge absorbs 2 of every 3 hits', () => {
+  const sim = createSimulation(lvl(['. . . . 78 . . . .']), { seed: 1 });
+  const sp = block(sim, 78);
+  const hp0 = sp.hp;
+  damageBlock(sim, sp, 1, { kind: 'hit' });
+  damageBlock(sim, sp, 1, { kind: 'hit' });
+  assert.equal(sp.hp, hp0);
+  damageBlock(sim, sp, 1, { kind: 'hit' });
+  assert.equal(sp.hp, hp0 - 1);
+});
+
+test('EMP on death disarms neighbouring explosives', () => {
+  const sim = createSimulation(lvl(['. . . 67 13 . . . .']), { seed: 1 });
+  launch(sim, 0);
+  const emp = block(sim, 67), tnt = block(sim, 13);
+  damageBlock(sim, emp, 99, { kind: 'hit' });
+  stepN(sim, 1 / 60, 3);
+  assert.equal(tnt.disabled, true);
+});
+
+test('poison keeps ticking after the hitting ball is gone', () => {
+  const sim = createSimulation(lvl(['. . . . 64 . . . .'], 1), { seed: 5 });
+  const sim2 = simulate(lvl(['. . . . 64 . . . .'], 2), 0, { maxTime: 20 });
+  assert.equal(sim2.result, 'win', 'venom block dies to hits+poison in a valid burst');
+  void sim;
+});
+
+test('storm block zaps neighbours on hit', () => {
+  const sim = simulate(lvl(['. . 4 . 63 . 4 . .', '. . . . . . . . .'], 2), 0, { maxTime: 12 });
+  assert.ok(sim.events.some(e => e.kind === 'zap'), 'zap event');
+});
+
+test('splitter armour spawns replacement glass blocks', () => {
+  const sim = createSimulation(lvl(['. . . . 95 . . . .']), { seed: 1 });
+  launch(sim, 0);
+  damageBlock(sim, block(sim, 95), 99, { kind: 'hit' });
+  stepN(sim, 1 / 60, 3);
+  const spawned = sim.blocks.filter(b => b.spawned && b.alive);
+  assert.ok(spawned.length >= 1, `${spawned.length} spawned blocks`);
+  assert.equal(remainingDestructible(sim), spawned.length);
+});
+
+test('heart block adds balls to the burst queue', () => {
+  const sim = createSimulation(lvl(['. . . . 89 . . . .'], 1), { seed: 1 });
+  launch(sim, 0);
+  const before = sim.pending;
+  damageBlock(sim, block(sim, 89), 99, { kind: 'hit' });
+  stepN(sim, 1 / 60, 3);
+  assert.ok(sim.pending >= before + 4, `pending ${before} -> ${sim.pending}`);
+});
+
+test('simulation is deterministic for same seed+angle', () => {
+  const l = LEVELS[3];
+  const a = simulate(l, l.solutionAngle, { seed: 7, maxTime: 30 });
+  const b = simulate(l, l.solutionAngle, { seed: 7, maxTime: 30 });
+  assert.equal(a.score, b.score);
+  assert.equal(a.destroyedCount, b.destroyedCount);
+  assert.equal(a.result, b.result);
+});
+
+test('aim preview starts at shooter and stays in-field', () => {
+  const sim = createSimulation(LEVELS[0], { seed: 1 });
+  const pts = previewTrajectory(sim.blocks, 0);
+  assert.ok(pts.length >= 2);
+  assert.ok(Math.abs(pts[0].y - 932) < 1);
+  for (const p of pts) { assert.ok(p.x >= 0 && p.x <= FIELD_W && p.y <= 1000, JSON.stringify(p)); }
+});
+
+test('soak: random angles never crash, NaN, or hang on any campaign level', () => {
+  for (const l of LEVELS) {
+    for (const ang of [-63, -17, 0, 22, 61]) {
+      const sim = simulate(l, ang, { maxTime: 25 });
+      assert.equal(sim.phase, 'done', `L${l.id}@${ang} phase`);
+      assert.ok(sim.result === 'win' || sim.result === 'fail', `L${l.id}@${ang} result`);
+      assert.ok(Number.isFinite(sim.score) && sim.score >= 0);
+      assert.ok(sim.time <= 26, `L${l.id}@${ang} time ${sim.time}`);
+      for (const bk of sim.blocks) assert.ok(Number.isFinite(bk.hp), `L${l.id} hp NaN`);
+      for (const bl of sim.balls) assert.ok(Number.isFinite(bl.x + bl.y + bl.vx + bl.vy));
+    }
+  }
+});

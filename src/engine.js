@@ -1,0 +1,645 @@
+// BALLLLLLLS! — deterministic, headless-testable simulation engine.
+// Pure logic only: no DOM, no rendering. The browser renderer (main.js)
+// consumes sim.events for particles/sound. Node tests import this directly.
+import { BLOCK_MAP } from './blocks.js';
+
+export const FIELD_W = 720;
+export const FIELD_H = 1000;
+export const COLS = 9;
+export const CELL = 80;
+export const GRID_TOP = 96;
+export const BALL_R = 9;
+export const BALL_SPEED = 640;
+export const SHOOTER = { x: FIELD_W / 2, y: 932 };
+export const MAX_BALLS_ALIVE = 220;
+export const MAX_TOTAL_BALLS = 900;
+const MAX_SIM_TIME = 80;
+
+export function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+export const degFromUp = (deg, speed = BALL_SPEED) => {
+  const r = (deg * Math.PI) / 180;
+  return { vx: Math.sin(r) * speed, vy: -Math.cos(r) * speed };
+};
+export const angleDegFromUp = (vx, vy) => (Math.atan2(vx, -vy) * 180) / Math.PI;
+export function rotateVec(vx, vy, deg) {
+  const r = (deg * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r);
+  return { vx: vx * c - vy * s, vy: vx * s + vy * c };
+}
+function normBall(ball) {
+  const sp = BALL_SPEED * ball.speedFactor;
+  let m = Math.hypot(ball.vx, ball.vy) || 1;
+  ball.vx = (ball.vx / m) * sp; ball.vy = (ball.vy / m) * sp;
+  // Direct-angle guard: never near-perfectly horizontal (would loop forever).
+  const minVy = 0.16 * sp;
+  if (Math.abs(ball.vy) < minVy) {
+    const sign = ball.vy < 0 ? -1 : 1;
+    ball.vy = sign * minVy;
+    ball.vx = Math.sign(ball.vx || 1) * Math.sqrt(Math.max(sp * sp - ball.vy * ball.vy, 0));
+  }
+}
+function setBallVel(ball, vx, vy) { ball.vx = vx; ball.vy = vy; normBall(ball); }
+
+function makeBlockInstance(sim, gid, col, row) {
+  const def = BLOCK_MAP[gid];
+  if (!def) throw new Error(`Unknown block id ${gid}`);
+  const x = col * CELL + 4, y = GRID_TOP + row * CELL + 4;
+  const b = {
+    uid: sim.nextUid++, gid, def, col, row, x, y, w: CELL - 8, h: CELL - 8,
+    cx: x + (CELL - 8) / 2, cy: y + (CELL - 8) / 2,
+    hp: def.hp, maxHp: def.hp, shield: def.fx.shield || 0, maxShield: def.fx.shield || 0,
+    alive: true, utility: !!def.utility, locked: !!def.fx.locked, armor: def.fx.armor || 0,
+    spawned: false,
+    burnT: 0, burnDps: 0, poisonT: 0, poisonDps: 0, acidT: 0, acidDps: 0,
+    chillT: 0, chillBonus: 0, lastHitT: -99, hitCount: 0, spongeHits: 0, cycleIdx: 0,
+    flashT: 0, pulsePhase: (sim.nextUid % 7) * 0.31,
+    nextPulseAt: def.fx.timedPulse ? def.fx.timedPulse.every + (sim.nextUid % 5) * 0.4 : Infinity,
+    disabled: false, faceSeed: sim.rng(),
+  };
+  return b;
+}
+
+export function createSimulation(level, { seed = 1 } = {}) {
+  const sim = {
+    level, seed, rng: mulberry32(seed * 7919 + level.id * 104729 + 13),
+    time: 0, nextUid: 1, nextBallId: 1,
+    blocks: [], balls: [], pending: level.burst, totalSpawned: 0,
+    spawnTimer: 0, spawnSeq: 0, phase: 'aim', aimAngle: 0, result: null,
+    score: 0, combo: 0, comboTimer: 0, bestCombo: 0,
+    destroyedCount: 0, totalDestructible: 0, unlocked: false,
+    events: [], deathQueue: [], scheduled: [],
+  };
+  level.rows.forEach((row, r) => {
+    row.forEach((tok, c) => {
+      if (tok === '.' || tok === 0 || tok == null) return;
+      const b = makeBlockInstance(sim, Number(tok), c, r);
+      sim.blocks.push(b);
+      if (!b.utility) sim.totalDestructible++;
+    });
+  });
+  return sim;
+}
+
+export function remainingDestructible(sim) {
+  return sim.blocks.filter(b => b.alive && !b.utility).length;
+}
+export function launch(sim, angleDeg) {
+  if (sim.phase !== 'aim') return false;
+  sim.phase = 'firing';
+  sim.aimAngle = clamp(angleDeg, -78, 78);
+  sim.spawnTimer = 0;
+  sim.events.push({ kind: 'launch', angle: sim.aimAngle });
+  return true;
+}
+
+function ev(sim, e) { sim.events.push(e); }
+
+function spawnBall(sim, x, y, vx, vy, opts = {}) {
+  if (sim.balls.length >= MAX_BALLS_ALIVE || sim.totalSpawned >= MAX_TOTAL_BALLS) return null;
+  if (sim.totalSpawned > 0 && sim.phase === 'aim') sim.phase = 'firing';
+  const ball = {
+    id: sim.nextBallId++, x, y, vx, vy, speedFactor: opts.speedFactor || 1,
+    dmgBonus: opts.dmgBonus || 0, life: 0, bounces: 0,
+    pierced: new Set(), gateHits: new Set(), portalCd: new Map(),
+  };
+  normBall(ball);
+  sim.balls.push(ball); sim.totalSpawned++;
+  if (!opts.silent) ev(sim, { kind: 'spawn', x, y });
+  return ball;
+}
+
+function burstSpawn(sim, cx, cy, baseVx, baseVy, spec, sourceBall) {
+  const n = spec.n || 1;
+  const made = [];
+  const push = (vx, vy, ox = 0, oy = 0) => {
+    const b = spawnBall(sim, cx + ox, cy + oy, vx, vy, { dmgBonus: sourceBall ? sourceBall.dmgBonus : 0 });
+    if (b) made.push(b);
+  };
+  if (spec.pattern === 'reverse') {
+    push(-baseVx, -baseVy);
+  } else if (spec.pattern === 'perpendicular') {
+    const a = rotateVec(baseVx, baseVy, 90), b = rotateVec(baseVx, baseVy, -90);
+    push(a.vx, a.vy, 14, 0); push(b.vx, b.vy, -14, 0);
+    for (let i = 2; i < n; i++) { const r = rotateVec(baseVx, baseVy, i % 2 ? 65 : -65); push(r.vx, r.vy); }
+  } else if (spec.pattern === 'mirror') {
+    push(-baseVx * 0.7, baseVy * 0.7); push(baseVx * 0.7, baseVy * 0.7);
+    for (let i = 2; i < n; i++) { const r = rotateVec(baseVx, baseVy, (i - 1) * 18); push(r.vx, r.vy); }
+  } else if (spec.pattern === 'radial') {
+    for (let i = 0; i < n; i++) {
+      const deg = n === 1 ? 0 : -80 + (160 * i) / (n - 1);
+      const v = degFromUp(deg); push(v.vx, v.vy, (i - (n - 1) / 2) * 3, 0);
+    }
+  } else if (spec.pattern === 'same') {
+    for (let i = 0; i < n; i++) {
+      const r = rotateVec(baseVx, baseVy, (sim.rng() - 0.5) * 4);
+      push(r.vx, r.vy, (i % 5 - 2) * 5, (i % 3 - 1) * 5);
+    }
+  } else { // fan around incoming direction
+    for (let i = 0; i < n; i++) {
+      const spread = n === 1 ? 0 : -55 + (110 * i) / (n - 1);
+      const r = rotateVec(baseVx, baseVy, spread);
+      push(r.vx, r.vy, (i % 4 - 1.5) * 6, 0);
+    }
+  }
+  if (made.length) ev(sim, { kind: 'split', x: cx, y: cy, n: made.length });
+  return made;
+}
+
+export function damageBlock(sim, block, rawDmg, opts = {}) {
+  const kind = opts.kind || 'hit';
+  if (!block.alive || block.utility) return 0;
+  if (block.locked && kind !== 'unlock') {
+    if (!sim.unlocked) { ev(sim, { kind: 'clang', x: block.cx, y: block.cy }); return 0; }
+  }
+  if (block.def.fx.phasing && kind === 'hit') {
+    const cyc = block.def.fx.phasing.onSec + block.def.fx.phasing.offSec;
+    if (((sim.time + block.pulsePhase) % cyc) >= block.def.fx.phasing.onSec) {
+      ev(sim, { kind: 'phased', x: block.cx, y: block.cy }); return 0;
+    }
+  }
+  // Sponge: absorbs 2 of every 3 hits.
+  if (kind === 'hit' && block.def.fx.sponge) {
+    block.spongeHits++;
+    if (block.spongeHits % 3 !== 0) { ev(sim, { kind: 'absorb', x: block.cx, y: block.cy }); return 0; }
+  }
+  let dmg = rawDmg;
+  if (kind === 'hit' && block.chillT > 0) dmg += block.chillBonus;
+  if (block.shield > 0) {
+    const absorbed = Math.min(block.shield, dmg);
+    block.shield -= absorbed; dmg -= absorbed;
+    ev(sim, { kind: 'shieldHit', x: block.cx, y: block.cy, shieldLeft: block.shield });
+    if (dmg <= 0) { block.lastHitT = sim.time; return absorbed; }
+  }
+  if (block.armor > 0 && (kind === 'hit' || kind === 'explosion')) dmg = Math.max(1, dmg - block.armor);
+  block.hp -= dmg;
+  block.lastHitT = sim.time; block.flashT = 0.12;
+  ev(sim, { kind: kind === 'explosion' ? 'blastHit' : 'hit', x: block.cx, y: block.cy, dmg: Math.round(dmg * 10) / 10, gid: block.gid });
+  if (block.hp <= 0 && block.alive) {
+    block.alive = false;
+    sim.destroyedCount++;
+    if (sim.comboTimer > 0) sim.combo++; else sim.combo = 1;
+    sim.comboTimer = 1.5; sim.bestCombo = Math.max(sim.bestCombo, sim.combo);
+    const gained = Math.round(block.def.score * (1 + Math.min(sim.combo - 1, 10) * 0.1));
+    sim.score += gained;
+    ev(sim, { kind: 'death', x: block.cx, y: block.cy, gid: block.gid, score: gained, combo: sim.combo });
+    sim.deathQueue.push({ block, sourceBall: opts.sourceBall || null, vx: opts.vx || 0, vy: opts.vy || -1 });
+  }
+  return dmg;
+}
+
+function neighboursOf(sim, block) {
+  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  const out = [];
+  for (const [dc, dr] of dirs) {
+    const t = sim.blocks.find(b => b.alive && b.col === block.col + dc && b.row === block.row + dr);
+    if (t) out.push(t);
+  }
+  return out;
+}
+function nearestBlocks(sim, from, n, radius, exclude) {
+  return sim.blocks.filter(b => b.alive && !b.utility && b !== exclude)
+    .map(b => ({ b, d: Math.hypot(b.cx - from.cx, b.cy - from.cy) }))
+    .filter(o => o.d <= radius).sort((x, y) => x.d - y.d).slice(0, n).map(o => o.b);
+}
+
+function triggerExplosion(sim, x, y, spec, originBlock) {
+  ev(sim, { kind: 'explode', x, y, r: spec.r || 120, pagemode: spec.mode });
+  const hurt = (b, dmg) => {
+    if (!b.alive || b.utility || b === originBlock) return;
+    let d = dmg;
+    if (b.def.fx.flammable) d += 2;
+    damageBlock(sim, b, d, { kind: 'explosion' });
+  };
+  let targets = [];
+  if (spec.mode === 'row') targets = sim.blocks.filter(b => b.alive && b.row === (originBlock?.row ?? -1));
+  else if (spec.mode === 'col') targets = sim.blocks.filter(b => b.alive && b.col === (originBlock?.col ?? -1));
+  else if (spec.mode === 'cross' && originBlock) targets = sim.blocks.filter(b => b.alive && (b.row === originBlock.row || b.col === originBlock.col));
+  else {
+    targets = sim.blocks.filter(b => b.alive && Math.hypot(b.cx - x, b.cy - y) <= spec.r);
+    targets.forEach(b => {
+      const dist = Math.hypot(b.cx - x, b.cy - y);
+      hurt(b, dist > spec.r * 0.6 ? Math.max(1, spec.dmg - 2) : spec.dmg);
+    });
+    targets = [];
+  }
+  targets.forEach(b => hurt(b, spec.dmg));
+  (spec.secondaries || []).forEach(s => {
+    sim.scheduled.push({ at: sim.time + s.delay, kind: 'secondary', x, y, r: s.r, dmg: s.dmg });
+  });
+}
+
+function applyDeathEffects(sim, entry) {
+  const { block, sourceBall } = entry;
+  const fx = block.def.fx;
+  if (fx.key) {
+    sim.unlocked = true;
+    ev(sim, { kind: 'unlock', x: block.cx, y: block.cy });
+  }
+  if (block.disabled) return; // EMP'd blocks die quietly
+  const inVx = entry.vx || (sourceBall ? sourceBall.vx : 0);
+  const inVy = entry.vy || (sourceBall ? sourceBall.vy : -BALL_SPEED);
+  if (fx.explode) triggerExplosion(sim, block.cx, block.cy, fx.explode, block);
+  if (fx.crumble && fx.crumble.dmg > 0) neighboursOf(sim, block).forEach(b => damageBlock(sim, b, fx.crumble.dmg, { kind: 'explosion' }));
+  if (fx.dominoOnDeath) {
+    [-1, 1].forEach(dc => {
+      const t = sim.blocks.find(b => b.alive && b.row === block.row && b.col === block.col + dc);
+      if (t) damageBlock(sim, t, fx.dominoOnDeath.dmg, { kind: 'explosion' });
+    });
+  }
+  if (fx.chainNearestOnDeath) nearestBlocks(sim, block, fx.chainNearestOnDeath.targets, fx.chainNearestOnDeath.radius, block)
+    .forEach(b => damageBlock(sim, b, fx.chainNearestOnDeath.dmg, { kind: 'zap' }));
+  if (fx.solarOnDeath) sim.blocks.filter(b => b.alive && b.row === block.row).forEach(b => damageBlock(sim, b, fx.solarOnDeath.dmg, { kind: 'explosion' }));
+  if (fx.empOnDeath) {
+    neighboursOf(sim, block).forEach(b => { if (b.def.fx.explode) { b.disabled = true; ev(sim, { kind: 'emp', x: b.cx, y: b.cy }); } });
+  }
+  if (fx.chillNeighboursOnDeath) neighboursOf(sim, block).forEach(b => { b.chillT = fx.chillNeighboursOnDeath.dur; b.chillBonus = fx.chillNeighboursOnDeath.bonus; });
+  if (fx.chillRadiusOnDeath) sim.blocks.filter(b => b.alive && Math.hypot(b.cx - block.cx, b.cy - block.cy) <= fx.chillRadiusOnDeath.radius)
+    .forEach(b => { b.chillT = fx.chillRadiusOnDeath.dur; b.chillBonus = fx.chillRadiusOnDeath.bonus; });
+  if (fx.igniteNeighboursOnDeath) neighboursOf(sim, block).forEach(b => { b.burnT = fx.igniteNeighboursOnDeath.dur; b.burnDps = fx.igniteNeighboursOnDeath.dps; });
+  if (fx.acidSplashOnDeath) sim.blocks.filter(b => b.alive && Math.hypot(b.cx - block.cx, b.cy - block.cy) <= fx.acidSplashOnDeath.radius)
+    .forEach(b => damageBlock(sim, b, fx.acidSplashOnDeath.dmg, { kind: 'explosion' }));
+  if (fx.addBallsOnDeath) { sim.pending += fx.addBallsOnDeath; ev(sim, { kind: 'addBalls', x: block.cx, y: block.cy, n: fx.addBallsOnDeath }); }
+  if (fx.spawnBallsOnDeath) burstSpawn(sim, block.cx, block.cy, inVx, inVy, fx.spawnBallsOnDeath, sourceBall);
+  if (fx.spawnBlocksOnDeath) {
+    const spots = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+    let made = 0;
+    for (const [dc, dr] of spots) {
+      if (made >= fx.spawnBlocksOnDeath.count) break;
+      const c = block.col + dc, r = block.row + dr;
+      if (c < 0 || c >= COLS || r < 0) continue;
+      if (sim.blocks.some(b => b.alive && b.col === c && b.row === r)) continue;
+      const nb = makeBlockInstance(sim, fx.spawnBlocksOnDeath.gid, c, r);
+      nb.spawned = true; sim.blocks.push(nb); sim.totalDestructible++; made++;
+      ev(sim, { kind: 'spawnBlock', x: nb.cx, y: nb.cy, gid: nb.gid });
+    }
+  }
+  if (fx.chaosOnDeath) {
+    const roll = sim.rng();
+    if (roll < 0.4) triggerExplosion(sim, block.cx, block.cy, { r: 130, dmg: 3, mode: 'radius' }, block);
+    else if (roll < 0.75) burstSpawn(sim, block.cx, block.cy, inVx, inVy, { n: 3, pattern: 'fan' }, sourceBall);
+    else { sim.score += 500; ev(sim, { kind: 'bonusScore', x: block.cx, y: block.cy, n: 500 }); }
+  }
+}
+
+function processDeaths(sim) {
+  while (sim.deathQueue.length) {
+    const entry = sim.deathQueue.shift();
+    applyDeathEffects(sim, entry);
+  }
+}
+
+function applyOnHit(sim, block, ball, dmg) {
+  const fx = block.def.fx;
+  if (fx.igniteOnHit) { block.burnT = fx.igniteOnHit.dur; block.burnDps = fx.igniteOnHit.dps; }
+  if (fx.poisonOnHit) { block.poisonT = fx.poisonOnHit.dur; block.poisonDps = Math.max(block.poisonDps || 0, fx.poisonOnHit.dps * Math.min(fx.poisonOnHit.stacks, 3)); }
+  if (fx.acidOnHit) { block.acidT = fx.acidOnHit.dur; block.acidDps = fx.acidOnHit.dps; }
+  if (fx.chainZapOnHit) {
+    nearestBlocks(sim, block, fx.chainZapOnHit.targets, fx.chainZapOnHit.radius, block)
+      .forEach(b => { ev(sim, { kind: 'zap', x: block.cx, y: block.cy, x2: b.cx, y2: b.cy }); damageBlock(sim, b, fx.chainZapOnHit.dmg, { kind: 'zap' }); });
+  }
+  if (fx.spawnBallsOnHit && sim.rng() < (fx.spawnBallsOnHit.chance ?? 1)) {
+    burstSpawn(sim, block.cx, block.cy, ball.vx, ball.vy, fx.spawnBallsOnHit, ball);
+  }
+  if (fx.chaosOnHit) {
+    const roll = sim.rng();
+    if (roll < 0.35) triggerExplosion(sim, block.cx, block.cy, { r: 115, dmg: 2, mode: 'radius' }, block);
+    else if (roll < 0.65) burstSpawn(sim, block.cx, block.cy, ball.vx, ball.vy, { n: 2, pattern: 'fan' }, ball);
+    else nearestBlocks(sim, block, 2, 200, block).forEach(b => damageBlock(sim, b, 2, { kind: 'zap' }));
+  }
+  if (fx.rainbowOnHit) {
+    const mode = ['burn', 'poison', 'zap', 'chill'][block.cycleIdx % 4]; block.cycleIdx++;
+    if (mode === 'burn') { block.burnT = 3; block.burnDps = 1; }
+    else if (mode === 'poison') { block.poisonT = 4; block.poisonDps = 1; }
+    else if (mode === 'chill') { block.chillT = 4; block.chillBonus = 2; }
+    else nearestBlocks(sim, block, 2, 190, block).forEach(b => damageBlock(sim, b, 2, { kind: 'zap' }));
+    ev(sim, { kind: 'rainbow', x: block.cx, y: block.cy, mode });
+  }
+}
+
+function circleHitsRect(ball, b) {
+  const cx = clamp(ball.x, b.x, b.x + b.w), cy = clamp(ball.y, b.y, b.y + b.h);
+  const dx = ball.x - cx, dy = ball.y - cy;
+  return dx * dx + dy * dy < BALL_R * BALL_R;
+}
+
+function portalPair(sim, block) {
+  const others = sim.blocks.filter(b => b.alive && b.gid === block.gid && b.uid !== block.uid);
+  return others[0] || null;
+}
+function portalExitVel(sim, mode, ball) {
+  switch (mode) {
+    case 'up': return degFromUp(0, 1);
+    case 'down': return degFromUp(180, 1);
+    case 'left': return degFromUp(-90, 1);
+    case 'right': return degFromUp(90, 1);
+    case 'reverse': return { vx: -ball.vx, vy: -ball.vy };
+    case 'rotate90': return rotateVec(ball.vx, ball.vy, 90);
+    case 'mirrorX': return { vx: -ball.vx, vy: ball.vy };
+    case 'mirrorY': return { vx: ball.vx, vy: -ball.vy };
+    case 'random': { const degs = [-70, -45, -20, 0, 20, 45, 70, 180]; return degFromUp(degs[Math.floor(sim.rng() * degs.length)], 1); }
+    default: return { vx: ball.vx, vy: ball.vy };
+  }
+}
+
+function triggerPortal(sim, block, ball) {
+  const cd = ball.portalCd.get(block.uid) || 0;
+  if (sim.time < cd) return;
+  const pair = portalPair(sim, block);
+  if (!pair) return;
+  const v = portalExitVel(sim, block.def.fx.portal.mode, ball);
+  const sp = Math.hypot(ball.vx, ball.vy);
+  const ux = v.vx / (Math.hypot(v.vx, v.vy) || 1), uy = v.vy / (Math.hypot(v.vx, v.vy) || 1);
+  ball.x = pair.cx + ux * (BALL_R + 5); ball.y = pair.cy + uy * (BALL_R + 5);
+  setBallVel(ball, ux * sp, uy * sp);
+  ball.portalCd.set(block.uid, sim.time + 0.45);
+  ball.portalCd.set(pair.uid, sim.time + 0.45);
+  ev(sim, { kind: 'portal', x: block.cx, y: block.cy, x2: pair.cx, y2: pair.cy });
+}
+
+function triggerGate(sim, block, ball) {
+  if (ball.gateHits.has(block.uid)) return;
+  ball.gateHits.add(block.uid);
+  const g = block.def.fx.gate;
+  ev(sim, { kind: 'gate', x: block.cx, y: block.cy, mode: g.mode });
+  const clone = (vx, vy, ox = 0, oy = 0) => spawnBall(sim, ball.x + ox, ball.y + oy, vx, vy, { dmgBonus: ball.dmgBonus, speedFactor: ball.speedFactor });
+  if (g.mode === 'clone') {
+    if (g.count >= 2) clone(ball.vx, ball.vy, 16, 0);
+    if (g.count >= 3) { const r = rotateVec(ball.vx, ball.vy, 18); clone(r.vx, r.vy, -16, 0); }
+  } else if (g.mode === 'mirror') clone(-ball.vx, ball.vy, 16, 0);
+  else if (g.mode === 'rotate') {
+    const a = rotateVec(ball.vx, ball.vy, g.spread || 35), b = rotateVec(ball.vx, ball.vy, -(g.spread || 35));
+    clone(a.vx, a.vy, 12, 0); clone(b.vx, b.vy, -12, 0);
+  } else if (g.mode === 'amplify') {
+    ball.dmgBonus = Math.min(6, ball.dmgBonus + (g.dmgBonus || 1));
+  } else if (g.mode === 'slow') {
+    ball.speedFactor = clamp(ball.speedFactor * (g.factor || 0.75), 0.45, 1.9); normBall(ball);
+  } else if (g.mode === 'turbo') {
+    ball.speedFactor = clamp(ball.speedFactor * (g.factor || 1.3), 0.45, 1.9); normBall(ball);
+  } else if (g.mode === 'perpendicular') {
+    const a = rotateVec(ball.vx, ball.vy, 90), b = rotateVec(ball.vx, ball.vy, -90);
+    clone(a.vx, a.vy, 14, 0); clone(b.vx, b.vy, -14, 0);
+  } else if (g.mode === 'prism') clone(ball.vy, ball.vx, 14, 0);
+}
+
+function reflectFor(sim, block, ball, normal) {
+  const fx = block.def.fx;
+  ball.bounces++;
+  if (ball.bounces > 450) { ball.dead = true; return; }
+  if (fx.mirror === 'slash') { const { vx, vy } = ball; setBallVel(ball, -vy, -vx); }
+  else if (fx.mirror === 'bslash') { const { vx, vy } = ball; setBallVel(ball, vy, vx); }
+  else if (fx.cycleDeflect) {
+    const deg = fx.cycleDeflect.angles[block.cycleIdx % fx.cycleDeflect.angles.length]; block.cycleIdx++;
+    const v = degFromUp(deg, 1); setBallVel(ball, v.vx, v.vy);
+  } else if (fx.randomDeflect) {
+    const degs = [-75, -55, -35, -15, 15, 35, 55, 75];
+    const v = degFromUp(degs[Math.floor(sim.rng() * degs.length)], 1); setBallVel(ball, v.vx, v.vy);
+  } else if (fx.deflect) {
+    if (fx.deflect.reverse) setBallVel(ball, -ball.vx, -ball.vy);
+    else { const v = degFromUp(fx.deflect.deg, 1); setBallVel(ball, v.vx, v.vy); }
+    if (fx.deflect.speedMul) ball.speedFactor = clamp(ball.speedFactor * fx.deflect.speedMul, 0.45, 2);
+    if (fx.deflect.dmgBonus) ball.dmgBonus = Math.min(6, ball.dmgBonus + fx.deflect.dmgBonus);
+  } else {
+    if (normal.x !== 0) ball.vx = -ball.vx;
+    if (normal.y !== 0) ball.vy = -ball.vy;
+    normBall(ball);
+  }
+  if (fx.onHitReturnBonus) ball.dmgBonus = Math.min(6, ball.dmgBonus + fx.onHitReturnBonus);
+  if (fx.onHitSpeed) { ball.speedFactor = clamp(ball.speedFactor * fx.onHitSpeed.factor, 0.45, 2); normBall(ball); }
+  ev(sim, { kind: 'bounce', x: ball.x, y: ball.y });
+}
+
+function stepBall(sim, ball, h) {
+  const prevX = ball.x, prevY = ball.y;
+  ball.x += ball.vx * h; ball.y += ball.vy * h;
+  if (ball.x < BALL_R) { ball.x = BALL_R; ball.vx = Math.abs(ball.vx); ball.bounces++; }
+  else if (ball.x > FIELD_W - BALL_R) { ball.x = FIELD_W - BALL_R; ball.vx = -Math.abs(ball.vx); ball.bounces++; }
+  if (ball.y < BALL_R) { ball.y = BALL_R; ball.vy = Math.abs(ball.vy); ball.bounces++; }
+
+  for (const b of sim.blocks) {
+    if (!b.alive) continue;
+    const fx = b.def.fx;
+    if (fx.gate) { if (circleHitsRect(ball, b)) triggerGate(sim, b, ball); continue; }
+    if (fx.portal) { if (circleHitsRect(ball, b)) triggerPortal(sim, b, ball); continue; }
+    if (!circleHitsRect(ball, b)) continue;
+
+    // Piercing first-touch: damage, pass through.
+    if (fx.pierce && !ball.pierced.has(b.uid)) {
+      ball.pierced.add(b.uid);
+      const preVx = ball.vx, preVy = ball.vy;
+      damageBlock(sim, b, 1 + ball.dmgBonus, { kind: 'hit', sourceBall: ball, vx: preVx, vy: preVy });
+      continue;
+    }
+    // Collision normal from previous position vs expanded rect.
+    const ex0 = b.x - BALL_R, ex1 = b.x + b.w + BALL_R, ey0 = b.y - BALL_R, ey1 = b.y + b.h + BALL_R;
+    let nx = 0, ny = 0;
+    const fromLeft = prevX <= ex0, fromRight = prevX >= ex1, fromTop = prevY <= ey0, fromBottom = prevY >= ey1;
+    if ((fromLeft || fromRight) && (fromTop || fromBottom)) { nx = fromLeft ? -1 : 1; ny = fromTop ? -1 : 1; }
+    else if (fromLeft) nx = -1; else if (fromRight) nx = 1;
+    else if (fromTop) ny = -1; else if (fromBottom) ny = 1;
+    else {
+      const cxp = clamp(ball.x, b.x, b.x + b.w), cyp = clamp(ball.y, b.y, b.y + b.h);
+      const dx = ball.x - cxp, dy = ball.y - cyp;
+      if (Math.abs(dx) > Math.abs(dy)) nx = Math.sign(dx) || 1; else ny = Math.sign(dy) || 1;
+    }
+    // Push out.
+    if (nx < 0) ball.x = ex0; else if (nx > 0) ball.x = ex1;
+    if (ny < 0) ball.y = ey0; else if (ny > 0) ball.y = ey1;
+    if (fromLeft && !fromTop && !fromBottom) ball.x = ex0;
+    if (fromRight && !fromTop && !fromBottom) ball.x = ex1;
+    if (fromTop && !fromLeft && !fromRight) ball.y = ey0;
+    if (fromBottom && !fromLeft && !fromRight) ball.y = ey1;
+
+    const isUtilitySolid = b.utility; // mirrors/deflectors take no damage
+    const preVx = ball.vx, preVy = ball.vy;
+    reflectFor(sim, b, ball, { x: nx, y: ny });
+    if (!isUtilitySolid) {
+      b.hitCount++;
+      const dmg = 1 + ball.dmgBonus;
+      damageBlock(sim, b, dmg, { kind: 'hit', sourceBall: ball, vx: preVx, vy: preVy });
+      applyOnHit(sim, b, ball, dmg);
+    } else {
+      ev(sim, { kind: 'deflectHit', x: b.cx, y: b.cy, gid: b.gid });
+    }
+    processDeaths(sim);
+    break; // one solid collision per substep
+  }
+}
+
+function tickStatusesAndPulses(sim, dt) {
+  for (const b of sim.blocks) {
+    if (!b.alive) continue;
+    if (b.flashT > 0) b.flashT -= dt;
+    if (b.chillT > 0) b.chillT -= dt;
+    let dps = 0;
+    if (b.burnT > 0) { b.burnT -= dt; dps += b.burnDps; }
+    if (b.poisonT > 0) { b.poisonT -= dt; dps += b.poisonDps; }
+    if (b.acidT > 0) { b.acidT -= dt; dps += b.acidDps; }
+    if (dps > 0 && !b.utility) damageBlock(sim, b, dps * dt, { kind: 'status' });
+    if (b.def.fx.timedPulse && sim.time >= b.nextPulseAt && sim.phase === 'firing') {
+      b.nextPulseAt = sim.time + b.def.fx.timedPulse.every;
+      const p = b.def.fx.timedPulse;
+      ev(sim, { kind: 'pulse', x: b.cx, y: b.cy, r: p.radius });
+      if (p.mode === 'radius') {
+        sim.blocks.filter(t => t.alive && !t.utility && t !== b && Math.hypot(t.cx - b.cx, t.cy - b.cy) <= p.radius)
+          .forEach(t => damageBlock(sim, t, p.dmg, { kind: 'explosion' }));
+      }
+    }
+    if (b.def.fx.regen && b.alive && !b.utility && b.hp > 0 && b.hp < b.maxHp) {
+      const r = b.def.fx.regen;
+      if (sim.time - b.lastHitT > r.delay) {
+        b._regenAcc = (b._regenAcc || 0) + dt;
+        if (b._regenAcc >= r.every) { b._regenAcc = 0; b.hp = Math.min(b.maxHp, b.hp + r.rate); ev(sim, { kind: 'regen', x: b.cx, y: b.cy }); }
+      } else b._regenAcc = 0;
+    }
+  }
+  processDeaths(sim);
+}
+
+function applyMagnets(sim, dt) {
+  for (const ball of sim.balls) {
+    for (const b of sim.blocks) {
+      if (!b.alive || !b.def.fx.magnet) continue;
+      const dx = b.cx - ball.x, dy = b.cy - ball.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > b.def.fx.magnet.radius || dist < 1) continue;
+      const dirx = dx / dist, diry = dy / dist;
+      const sign = b.def.fx.magnet.mode === 'attract' ? 1 : -1;
+      const tx = sign * dirx, ty = sign * diry;
+      // Rotate velocity toward target by a capped, angle-snapped step (keeps direct angles).
+      const cur = Math.atan2(ball.vy, ball.vx);
+      const want = Math.atan2(ty, tx);
+      let diff = want - cur;
+      while (diff > Math.PI) diff -= 2 * Math.PI;
+      while (diff < -Math.PI) diff += 2 * Math.PI;
+      const stepA = clamp(diff, -b.def.fx.magnet.strength * dt, b.def.fx.magnet.strength * dt);
+      const ang = Math.round((cur + stepA) * 180 / Math.PI) * Math.PI / 180;
+      const sp = BALL_SPEED * ball.speedFactor;
+      ball.vx = Math.cos(ang) * sp; ball.vy = Math.sin(ang) * sp;
+      normBall(ball);
+    }
+  }
+}
+
+export function stepSimulation(sim, dt) {
+  if (sim.phase === 'done') return;
+  dt = clamp(dt, 0, 0.05);
+  sim.time += dt;
+  if (sim.comboTimer > 0) { sim.comboTimer -= dt; if (sim.comboTimer <= 0) sim.combo = 0; }
+
+  // Scheduled secondary explosions.
+  for (let i = sim.scheduled.length - 1; i >= 0; i--) {
+    const s = sim.scheduled[i];
+    if (sim.time >= s.at) {
+      sim.scheduled.splice(i, 1);
+      triggerExplosion(sim, s.x, s.y, { r: s.r, dmg: s.dmg, mode: 'radius' }, null);
+      processDeaths(sim);
+    }
+  }
+
+  if (sim.phase === 'firing') {
+    // Spawn the burst stream.
+    if (sim.pending > 0) {
+      sim.spawnTimer -= dt;
+      while (sim.spawnTimer <= 0 && sim.pending > 0) {
+        sim.spawnTimer += 0.085;
+        const v = degFromUp(sim.aimAngle);
+        const off = (sim.spawnSeq % 5 - 2) * 3.2;
+        const px = -v.vy / BALL_SPEED, py = v.vx / BALL_SPEED;
+        spawnBall(sim, SHOOTER.x + px * off, SHOOTER.y + py * off, v.vx, v.vy, { silent: false });
+        sim.pending--; sim.spawnSeq++;
+      }
+    }
+    tickStatusesAndPulses(sim, dt);
+    applyMagnets(sim, dt);
+    const h = 1 / 240;
+    const steps = Math.max(1, Math.ceil(dt / h));
+    const hh = dt / steps;
+    for (let s = 0; s < steps; s++) {
+      const snapshot = [...sim.balls];
+      for (const ball of snapshot) {
+        if (ball.dead) continue;
+        ball.life += hh;
+        if (ball.life > 25 || ball.bounces > 450) { ball.dead = true; continue; }
+        stepBall(sim, ball, hh);
+      }
+      sim.balls = sim.balls.filter(b => !b.dead);
+      if (sim.balls.length === 0 && sim.pending === 0) break;
+    }
+    sim.balls = sim.balls.filter(b => !b.dead && b.y <= FIELD_H + 40);
+    processDeaths(sim);
+  }
+
+  // Win / fail evaluation.
+  if (sim.phase === 'firing' || sim.phase === 'aim') {
+    if (remainingDestructible(sim) === 0 && sim.totalDestructible > 0) {
+      sim.phase = 'done'; sim.result = 'win';
+      ev(sim, { kind: 'win', score: sim.score });
+    } else if (sim.phase === 'firing' && sim.balls.length === 0 && sim.pending === 0 && sim.scheduled.length === 0) {
+      const anyStatus = sim.blocks.some(b => b.alive && (b.burnT > 0 || b.poisonT > 0 || b.acidT > 0));
+      if (!anyStatus || sim.time > MAX_SIM_TIME) {
+        sim.phase = 'done'; sim.result = 'fail';
+        ev(sim, { kind: 'fail', remaining: remainingDestructible(sim) });
+      }
+    } else if (sim.time > MAX_SIM_TIME) {
+      sim.phase = 'done'; sim.result = 'fail';
+      ev(sim, { kind: 'fail', remaining: remainingDestructible(sim) });
+    }
+  }
+}
+
+// Convenience: run a whole level headlessly at a fixed angle (solver + tests).
+export function simulate(level, angleDeg, { seed = 1, maxTime = 40, dt = 1 / 60 } = {}) {
+  const sim = createSimulation(level, { seed });
+  launch(sim, angleDeg);
+  let guard = 0;
+  while (sim.phase !== 'done' && sim.time < maxTime && guard++ < maxTime / dt + 10) {
+    stepSimulation(sim, dt);
+  }
+  if (sim.phase !== 'done') { sim.phase = 'done'; sim.result = sim.result || 'fail'; }
+  return sim;
+}
+
+// Aim preview: ghost-ball polyline using solid blocks only (no damage).
+export function previewTrajectory(blocks, angleDeg, maxPoints = 10) {
+  const solid = blocks.filter(b => b.alive && !b.def.fx.gate && !b.def.fx.portal);
+  let { vx, vy } = degFromUp(clamp(angleDeg, -78, 78));
+  let x = SHOOTER.x, y = SHOOTER.y;
+  const pts = [{ x, y }];
+  const h = 1 / 120;
+  let bounces = 0;
+  for (let i = 0; i < 120 * 10 && pts.length < 60; i++) {
+    const prevX = x, prevY = y;
+    x += vx * h; y += vy * h;
+    let hit = false;
+    if (x < BALL_R) { x = BALL_R; vx = Math.abs(vx); hit = true; }
+    else if (x > FIELD_W - BALL_R) { x = FIELD_W - BALL_R; vx = -Math.abs(vx); hit = true; }
+    if (y < BALL_R) { y = BALL_R; vy = Math.abs(vy); hit = true; }
+    if (!hit) {
+      for (const b of solid) {
+        const cxp = clamp(x, b.x, b.x + b.w), cyp = clamp(y, b.y, b.y + b.h);
+        if ((x - cxp) ** 2 + (y - cyp) ** 2 >= BALL_R * BALL_R) continue;
+        const ex0 = b.x - BALL_R, ex1 = b.x + b.w + BALL_R, ey0 = b.y - BALL_R, ey1 = b.y + b.h + BALL_R;
+        if (prevX <= ex0) vx = -Math.abs(vx); else if (prevX >= ex1) vx = Math.abs(vx);
+        else if (prevY <= ey0) vy = -Math.abs(vy); else if (prevY >= ey1) vy = Math.abs(vy);
+        else { vx = -vx; vy = -vy; }
+        if (b.def.fx.mirror === 'slash') { const t = vx; vx = -vy; vy = -t; }
+        else if (b.def.fx.mirror === 'bslash') { const t = vx; vx = vy; vy = t; }
+        if (b.def.fx.deflect && !b.def.fx.deflect.reverse) { const v = degFromUp(b.def.fx.deflect.deg, 1); vx = v.vx * BALL_SPEED; vy = v.vy * BALL_SPEED; }
+        x = prevX; y = prevY;
+        hit = true; break;
+      }
+    }
+    if (y > FIELD_H + 20) { pts.push({ x, y: FIELD_H }); break; }
+    if (hit) { pts.push({ x, y }); if (++bounces >= maxPoints) break; }
+  }
+  return pts;
+}
