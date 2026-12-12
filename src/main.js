@@ -407,13 +407,16 @@ function star5(c, rOuter, rInner) {
   }
   c.closePath();
 }
-// Stroke-first icon painter: white halo pass, then dark ink pass, for contrast on any block colour.
-function drawIcon(c, icon, s, time = 0, seed = 0) {
+// Icon painter: thin halo pass under a crisp ink pass (light ink on dark
+// tiles, dark ink on light tiles) — no blobby double-stroke.
+function drawIcon(c, icon, s, time = 0, seed = 0, lightInk = false) {
+  const halo = lightInk ? 'rgba(16,6,36,0.55)' : 'rgba(255,255,255,0.85)';
+  const ink = lightInk ? 'rgba(255,255,255,0.95)' : 'rgba(26,12,48,0.82)';
   const P = (fn, fill = false) => {
-    for (const [style, lw, mode] of [['rgba(255,255,255,0.95)', s * 0.30, 'stroke'], ['rgba(26,12,48,0.78)', s * 0.17, 'stroke']]) {
-      c.strokeStyle = style; c.fillStyle = 'rgba(26,12,48,0.78)'; c.lineWidth = lw; c.lineJoin = 'round'; c.lineCap = 'round';
-      c.beginPath(); fn();
-      if (mode === 'stroke') { c.stroke(); if (fill) { c.fillStyle = style === 'rgba(255,255,255,0.95)' ? 'rgba(255,255,255,0.95)' : 'rgba(26,12,48,0.78)'; c.fill(); } }
+    for (const [style, lw] of [[halo, s * 0.23], [ink, s * 0.15]]) {
+      c.strokeStyle = style; c.fillStyle = style; c.lineWidth = lw; c.lineJoin = 'round'; c.lineCap = 'round';
+      c.beginPath(); fn(); c.stroke();
+      if (fill) c.fill();
     }
   };
   const line = (x1, y1, x2, y2) => P(() => { c.moveTo(x1 * s, y1 * s); c.lineTo(x2 * s, y2 * s); });
@@ -517,24 +520,27 @@ function drawBlockShape(c, def, x, y, w, h, o = {}) {
     rr(c, x, y, w, h, 14); c.fillStyle = g; c.fill();
     c.strokeStyle = 'rgba(255,255,255,0.5)'; c.lineWidth = 2.5; c.stroke();
   } else {
-    const g = c.createLinearGradient(x, y, x + w * 0.4, y + h);
+    // Clean geometric tile: vertical gradient, crisp border, symmetric inner bevel.
+    const g = c.createLinearGradient(x, y, x, y + h);
     g.addColorStop(0, def.color[0]); g.addColorStop(1, def.color[1]);
-    rr(c, x, y, w, h, 12); c.fillStyle = g; c.fill();
-    c.strokeStyle = burn ? '#ffb52e' : 'rgba(255,255,255,0.45)'; c.lineWidth = burn ? 4 : 2.5; c.stroke();
-    // top sheen
-    rr(c, x + 5, y + 4, w - 10, h * 0.32, 9);
-    c.fillStyle = 'rgba(255,255,255,0.20)'; c.fill();
-    if (chill) { rr(c, x + 2, y + 2, w - 4, h - 4, 11); c.strokeStyle = '#a8ecff'; c.lineWidth = 3; c.stroke(); }
-    if (def.utility) { // mirrors/deflectors: metallic sheen band
-      c.save(); rr(c, x, y, w, h, 12); c.clip();
-      const mg = c.createLinearGradient(x, y + h, x + w, y);
-      mg.addColorStop(0.35, 'rgba(255,255,255,0)'); mg.addColorStop(0.5, 'rgba(255,255,255,0.35)'); mg.addColorStop(0.65, 'rgba(255,255,255,0)');
-      c.fillStyle = mg; c.fillRect(x, y, w, h); c.restore();
-    }
+    rr(c, x, y, w, h, 10); c.fillStyle = g; c.fill();
+    c.strokeStyle = burn ? '#ffb52e' : 'rgba(255,255,255,0.5)'; c.lineWidth = burn ? 4 : 2.5; c.stroke();
+    rr(c, x + 4, y + 4, w - 8, h - 8, 7);
+    c.strokeStyle = 'rgba(255,255,255,0.20)'; c.lineWidth = 2; c.stroke();
+    if (chill) { rr(c, x + 2, y + 2, w - 4, h - 4, 9); c.strokeStyle = '#a8ecff'; c.lineWidth = 3; c.stroke(); }
+    // centered medallion behind the icon (keeps every tile visually symmetric)
+    c.beginPath(); c.arc(cx, cy, Math.min(w, h) * 0.30, 0, Math.PI * 2);
+    c.fillStyle = 'rgba(255,255,255,0.16)'; c.fill();
+    c.strokeStyle = 'rgba(255,255,255,0.35)'; c.lineWidth = 2; c.stroke();
   }
-  // icon
+  // icon (ink chosen by tile luminance so it reads on light and dark blocks)
+  const lum = (() => {
+    const hex = def.color[1].replace('#', '');
+    const r = parseInt(hex.slice(0, 2), 16), gg = parseInt(hex.slice(2, 4), 16), b = parseInt(hex.slice(4, 6), 16);
+    return (0.299 * r + 0.587 * gg + 0.114 * b) / 255;
+  })();
   c.save(); c.translate(cx, cy);
-  drawIcon(c, def.icon, Math.min(w, h) * 0.42, time, seed);
+  drawIcon(c, def.icon, Math.min(w, h) * 0.34, time, seed, lum < 0.42);
   c.restore();
   if (disabled) {
     c.globalAlpha *= 0.75;
@@ -576,25 +582,25 @@ function drawBlockShape(c, def, x, y, w, h, o = {}) {
     c.strokeStyle = '#fff'; c.lineWidth = 5; rr(c, -16, -2, 32, 28, 6); c.stroke();
     c.beginPath(); c.arc(0, -2, 11, Math.PI, 0); c.stroke(); c.restore();
   }
-  // hp badge (pulses on hit flash)
+  // hp badge — bottom-center (symmetric; pulses on hit flash)
   if (!def.utility && maxHp > 1) {
     const txt = `${Math.max(0, Math.ceil(hp))}`;
     const pulse = 1 + clamp(flash, 0, 0.12) * 1.6;
-    c.font = `800 ${Math.round(h * 0.24 * pulse)}px system-ui`;
-    const tw = c.measureText(txt).width + 12;
-    rr(c, x + 4, y + 4, tw, h * 0.32, 8); c.fillStyle = 'rgba(8,4,24,0.62)'; c.fill();
+    c.font = `800 ${Math.round(h * 0.23 * pulse)}px system-ui`;
+    const tw = c.measureText(txt).width + 14;
+    rr(c, cx - tw / 2, y + h - h * 0.32 - 4, tw, h * 0.32, 8); c.fillStyle = 'rgba(8,4,24,0.62)'; c.fill();
     c.fillStyle = '#fff'; c.textAlign = 'center'; c.textBaseline = 'middle';
-    c.fillText(txt, x + 4 + tw / 2, y + 4 + h * 0.17);
+    c.fillText(txt, cx, y + h - h * 0.16 - 4);
     c.textBaseline = 'alphabetic';
   }
   if (shield > 0) {
-    c.font = `800 ${Math.round(h * 0.22)}px system-ui`;
+    c.font = `800 ${Math.round(h * 0.21)}px system-ui`;
     const txt = `S${shield}`;
-    const tw = c.measureText(txt).width + 12;
-    rr(c, x + w - tw - 4, y + 4, tw, h * 0.3, 8); c.fillStyle = 'rgba(30,80,220,0.75)'; c.fill();
+    const tw = c.measureText(txt).width + 14;
+    rr(c, cx - tw / 2, y + 4, tw, h * 0.3, 8); c.fillStyle = 'rgba(30,80,220,0.78)'; c.fill();
     c.strokeStyle = '#a8c8ff'; c.lineWidth = 2; c.stroke();
     c.fillStyle = '#fff'; c.textAlign = 'center'; c.textBaseline = 'middle';
-    c.fillText(txt, x + w - tw / 2 - 4, y + 4 + h * 0.16);
+    c.fillText(txt, cx, y + 4 + h * 0.16);
     c.textBaseline = 'alphabetic';
   }
   c.restore();
@@ -626,7 +632,7 @@ function render(nowMs) {
   if (shake > 0.2) { ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake); shake *= 0.88; }
 
   // field frame
-  rr(ctx, 0, 0, FIELD_W, FIELD_H, 18);
+  rr(ctx, 3, 3, FIELD_W - 6, FIELD_H - 6, 16);
   ctx.fillStyle = 'rgba(10,6,32,0.55)'; ctx.fill();
   ctx.strokeStyle = 'rgba(120,220,255,0.75)'; ctx.lineWidth = 3; ctx.stroke();
   // grid dots

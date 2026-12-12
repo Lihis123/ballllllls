@@ -4,19 +4,21 @@
 // it is never shown to the player as the answer (only a vague hint after fails).
 
 // Verified winning angles (tools/solve.mjs sweep; asserted in tests).
-const SOL = { 1: -63, 2: 69, 3: -63, 4: 45, 5: 69, 6: -71, 7: 69, 8: -69, 9: -69, 10: -69, 11: 1, 12: -57, 13: -65, 14: 65, 15: 65, 16: -67, 17: -71, 18: 69, 19: -61, 20: -69, 21: 65, 22: -39, 23: -67, 24: -55, 25: 71, 26: -73, 27: -25, 28: 31, 29: 67, 30: -47, 31: 65, 32: -39, 33: -29, 34: -67, 35: -53 };
+const SOL = { 1: 67, 2: -55, 3: -63, 4: 45, 5: -67, 6: -61, 7: 69, 8: -69, 9: -69, 10: -69, 11: 1, 12: -69, 13: -65, 14: 71, 15: 65, 16: -67, 17: -71, 18: 69, 19: -61, 20: -69, 21: 65, 22: -39, 23: -67, 24: -55, 25: 71, 26: -73, 27: -57, 28: 31, 29: 69, 30: -47, 31: -65, 32: -39, 33: -29, 34: -67, 35: -53 };
 const L = (id, name, sub, hint, burst, rows) => ({
   id, name, sub, hint, burst, solutionAngle: SOL[id] ?? 0,
   rows: rows.map(r => r.trim().split(/\s+/)),
 });
 
 export const LEVELS = [
-  L(1, 'First Burst', 'ONE shot. Destroy them all.', 'Drag to aim. Every glass block needs one hit.', 10, [
+  L(1, 'First Burst', 'ONE shot. Destroy them all.', 'Drag to aim. Every glass block needs one hit.', 16, [
     '. . . . . . . . .',
     '. . . . . . . . .',
     '. 1 1 1 1 1 1 1 .',
+    '. . . . . . . . .',
+    '. . 1 1 1 1 1 . .',
   ]),
-  L(2, 'Brick Staircase', 'Angles are everything', 'Diagonal shots can ricochet along the steps.', 20, [
+  L(2, 'Brick Staircase', 'Angles are everything', 'Diagonal shots can ricochet along the steps.', 30, [
     '. . . . . . . . 4',
     '. . . . . . . 4 .',
     '. . . . . . 4 . .',
@@ -39,16 +41,16 @@ export const LEVELS = [
     '. . . . . . . . .',
     '. 4 . 4 . 4 . 4 .',
   ]),
-  L(5, 'Mirror Maze', 'Balls obey mirrors', 'The mirror swaps horizontal & vertical speed.', 36, [
-    '. . . . . . . 8 .',
+  L(5, 'Mirror Maze', 'Balls obey mirrors', 'The mirror swaps horizontal & vertical speed.', 48, [
     '. . . . . . . 7 .',
+    '. . . . . . . 6 .',
     '. . 31 . . . . 7 .',
-    '. . . . 7 . . . .',
+    '. . . . 25 . . . .',
     '. 4 4 4 4 4 4 4 .',
     '. . . . . . . . .',
   ]),
-  L(6, 'Portal Practice', 'In one hole, out the other', 'Balls entering a portal exit its twin.', 24, [
-    '. 7 7 . 41 . 7 7 .',
+  L(6, 'Portal Practice', 'In one hole, out the other', 'Balls entering a portal exit its twin.', 32, [
+    '. 6 6 . 41 . 6 6 .',
     '. 22 . . 1 . . 22 .',
     '3 3 3 3 3 3 3 3 3',
     '. . . . 41 . . . .',
@@ -66,8 +68,8 @@ export const LEVELS = [
     '. . . . . . . . .',
     '. 4 . 4 . 4 . 4 .',
   ]),
-  L(9, 'The Vault', 'Keys open locks', 'Kill the Key Block first — Locked blocks are invulnerable.', 24, [
-    '. 86 86 86 86 86 86 86 .',
+  L(9, 'The Vault', 'Keys open locks', 'Kill the Key Block first — Locked blocks are invulnerable.', 44, [
+    '. 86 86 . 86 86 . 86 .',
     '. . . 85 . . . . .',
     '. 87 . 1 1 . 87 . .',
     '. . . . . . . . .',
@@ -84,7 +86,7 @@ export const LEVELS = [
     '. 12 . 12 . 12 . 12 .',
     '. 1 1 1 1 1 1 1 .',
   ]),
-  L(12, 'Row Rocket', 'Sideways thinking', 'Rocket Blocks blast whole rows.', 18, [
+  L(12, 'Row Rocket', 'Sideways thinking', 'Rocket Blocks blast whole rows.', 24, [
     '. 4 4 4 4 4 4 4 .',
     '. 16 . . 5 . . 16 .',
     '. 1 1 1 1 1 1 1 .',
@@ -97,9 +99,9 @@ export const LEVELS = [
     '. 1 1 1 4 1 1 1 .',
     '. . . . . . . . .',
   ]),
-  L(14, 'Poison Garden', 'Slow death', 'Burns & poison keep killing after your last ball drains.', 30, [
+  L(14, 'Poison Garden', 'Slow death', 'Burns & poison keep killing after your last ball drains.', 38, [
     '. 64 . 65 . 64 . 65 .',
-    '. 6 6 6 . 6 6 6 .',
+    '. 4 4 4 . 4 4 4 .',
     '. 1 . 1 . 1 . 1 .',
   ]),
   L(15, 'Magnet Trouble', 'Fields bend fate', 'Magnets snap ball angles — plan around them.', 26, [
@@ -128,14 +130,14 @@ export const LEVELS = [
     '. 6 . 4 4 4 . 6 .',
     '. 1 1 1 1 1 1 1 .',
   ]),
-  L(19, 'Regenerator', 'Finish it fast', 'Regenerators heal if you leave them alone.', 34, [
+  L(19, 'Regenerator', 'Finish it fast', 'Regenerators heal if you leave them alone.', 40, [
     '. . 93 . . . 93 . .',
     '. 6 6 6 93 6 6 6 .',
     '. . . . . . . . .',
     '. 24 . 24 . 24 . 24 .',
     '. 1 1 1 1 1 1 1 .',
   ]),
-  L(20, 'Phasing', 'Now you see it…', 'Phase blocks are ghostly half the time.', 22, [
+  L(20, 'Phasing', 'Now you see it…', 'Phase blocks are ghostly half the time.', 26, [
     '. 94 . 94 . 94 . 94 .',
     '. 8 . 8 . 8 . 8 .',
     '. . . 29 . 29 . . .',
@@ -182,7 +184,7 @@ export const LEVELS = [
     '. . . 30 . 30 . . .',
     '. 1 1 1 1 1 1 1 .',
   ]),
-  L(27, 'Singularity', 'End of the shelf', 'A bomb that also births balls.', 18, [
+  L(27, 'Singularity', 'End of the shelf', 'A bomb that also births balls.', 22, [
     '. 20 . 20 . 20 . 20 .',
     '. 9 9 9 9 9 9 9 .',
     '. . . . . . . . .',
@@ -196,7 +198,7 @@ export const LEVELS = [
     '. . . . . . . . .',
     '. 87 . 87 . 87 . . .',
   ]),
-  L(29, 'Storm Shelf', 'Lightning weather', 'Storm Blocks zap their neighbours on every hit.', 36, [
+  L(29, 'Storm Shelf', 'Lightning weather', 'Storm Blocks zap their neighbours on every hit.', 42, [
     '. 63 . 63 . 63 . 63 .',
     '. 8 8 8 8 8 8 8 .',
     '. . 70 . . . 70 . .',
@@ -213,12 +215,12 @@ export const LEVELS = [
     '. 1 1 1 1 1 1 1 .',
   ]),
   // ---- Gallery levels: showcase the full catalogue -------------------------
-  L(31, 'Portal Gallery', 'Ten ways through', 'Every portal type, live.', 40, [
+  L(31, 'Portal Gallery', 'Ten ways through', 'Every portal type, live.', 52, [
     '. 1 1 1 1 1 1 1 .',
     '. 42 43 44 . 46 47 48 .',
     '. 48 47 46 . 44 43 42 .',
     '. 49 50 . 45 45 . 49 50',
-    '. 1 22 1 1 1 22 1 .',
+    '. 51 22 1 1 1 22 51 .',
     '. 21 . 27 . 28 . 1 .',
   ]),
   L(32, 'Gate Gallery', 'Pass through, multiply', 'Every gate type, live.', 30, [
@@ -227,10 +229,10 @@ export const LEVELS = [
     '. . . 59 . 60 . . .',
     '. 22 . 24 . 22 . 24 .',
   ]),
-  L(33, 'Deflector Gallery', 'Aim is negotiable here', 'Every deflector type, live.', 36, [
+  L(33, 'Deflector Gallery', 'Aim is negotiable here', 'Every deflector type, live.', 48, [
     '. 1 1 1 1 1 1 1 .',
-    '. . . 22 . 22 . . .',
-    '. 33 34 35 36 37 38 39 40',
+    '. 39 . 22 . 22 . 40 .',
+    '. 33 34 35 36 37 38 . .',
   ]),
   L(34, 'Elemental Gallery', 'Fields & reactions', 'Pierce, EMP, magnets, sponges and more.', 36, [
     '. 66 67 68 69 71 72 74 76',
