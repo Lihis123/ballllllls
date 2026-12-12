@@ -197,7 +197,7 @@ test('aim preview starts at shooter and stays in-field', () => {
   for (const p of pts) { assert.ok(p.x >= 0 && p.x <= FIELD_W && p.y <= 1000, JSON.stringify(p)); }
 });
 
-test('REGRESSION: ball hitting Deflector-Up from below separates instead of sticking', () => {
+test('REGRESSION: ball hitting a ramp plane from below separates instead of sticking', () => {
   const sim = createSimulation(lvl(['. . . . . . . . .', '. . . . 33 . . . .'], 1), { seed: 1 });
   launch(sim, 0); sim.pending = 0;
   const df = block(sim, 33);
@@ -205,6 +205,64 @@ test('REGRESSION: ball hitting Deflector-Up from below separates instead of stic
   stepN(sim, 1 / 240, 240); // 1s
   assert.ok(ball.bounces < 20, `bounces=${ball.bounces} (glued ball would hit the cap)`);
   assert.ok(ball.y > df.y + df.h, `ball should have left downward, y=${ball.y} blockBottom=${df.y + df.h}`);
+});
+
+test('planar reflectors obey true reflection physics (angle-in = angle-out)', () => {
+  // Mirror 35° (gid 35): incoming (200,-610) must exit as v - 2(v.n)n, n=(-sin35,cos35).
+  const sim = createSimulation(lvl(['. . . . . . . . .', '. . . . 35 . . . .'], 1), { seed: 1 });
+  launch(sim, 0); sim.pending = 0;
+  const df = block(sim, 35);
+  const ball = manualBall(sim, df.cx - 20, df.cy + 90, 200, -610);
+  const th = (35 * Math.PI) / 180, nx = -Math.sin(th), ny = Math.cos(th);
+  const d = 200 * nx + -610 * ny;
+  const expVx = 200 - 2 * d * nx, expVy = -610 - 2 * d * ny;
+  const expSp = Math.hypot(expVx, expVy);
+  stepN(sim, 1 / 240, 120); // 0.5s: hit + reflected
+  assert.ok(Math.abs(ball.vx / BALL_SPEED - expVx / expSp) < 0.08, `vx=${ball.vx} expected~${(expVx / expSp * BALL_SPEED).toFixed(0)}`);
+  assert.ok(Math.abs(ball.vy / BALL_SPEED - expVy / expSp) < 0.08, `vy=${ball.vy} expected~${(expVy / expSp * BALL_SPEED).toFixed(0)}`);
+  assert.ok(ball.bounces < 10, `bounces=${ball.bounces}`);
+});
+
+test('no reflector/portal exit forces a perfectly vertical heading', () => {
+  // For every reflector 31-40: fire a 20° ball up into it from below; the exit
+  // must not be pure vertical and must not glue (few bounces in 1s).
+  for (let gid = 31; gid <= 40; gid++) {
+    const sim = createSimulation(lvl([`. . . . . . . . .`, `. . . . ${gid} . . . .`], 1), { seed: 3 });
+    launch(sim, 0); sim.pending = 0;
+    const df = block(sim, gid);
+    const ball = manualBall(sim, df.cx, df.cy + 90, BALL_SPEED * 0.34, -BALL_SPEED * 0.94);
+    let sawExit = false;
+    for (let i = 0; i < 240; i++) {
+      stepSimulation(sim, 1 / 240);
+      if (ball.bounces >= 1 && Math.hypot(ball.x - df.cx, ball.y - df.cy) > 60) {
+        sawExit = true;
+        assert.ok(Math.abs(ball.vx) > 0.04 * BALL_SPEED, `gid${gid} exit vertical: vx=${ball.vx.toFixed(1)} vy=${ball.vy.toFixed(1)}`);
+        break;
+      }
+    }
+    assert.ok(sawExit, `gid${gid} ball never left the block area (glued?)`);
+    assert.ok(ball.bounces < 20, `gid${gid} bounces=${ball.bounces}`);
+  }
+});
+
+test('tilt portals rotate velocity instead of forcing cardinal exits', () => {
+  const sim = createSimulation(lvl(['. . . . 43 . . . .', '. . . . . . . . .', '. . . . 43 . . . .'], 1), { seed: 1 });
+  launch(sim, 0); sim.pending = 0;
+  const top = sim.blocks[0];
+  const ball = manualBall(sim, top.cx, top.cy + 60, 0, -BALL_SPEED);
+  let rotated = false;
+  for (let i = 0; i < 240; i++) {
+    stepSimulation(sim, 1 / 240);
+    if (sim.events.some(e => e.kind === 'portal')) {
+      const angDeg = Math.abs((Math.atan2(ball.vy, ball.vx) - Math.atan2(-BALL_SPEED, 0)) * 180 / Math.PI);
+      const wrapped = Math.min(angDeg, 360 - angDeg);
+      assert.ok(Math.abs(wrapped - 35) < 6 || Math.abs(wrapped - 325) < 6, `exit rotation ${wrapped.toFixed(1)}° (expected ~35°)`);
+      assert.ok(Math.abs(ball.vx) > 0.2 * BALL_SPEED, `vx=${ball.vx} should be clearly non-vertical`);
+      rotated = true;
+      break;
+    }
+  }
+  assert.ok(rotated, 'portal event never fired');
 });
 
 test('REGRESSION: vertical loop between top wall and a block escapes via tilt', () => {

@@ -122,6 +122,13 @@ function burstSpawn(sim, cx, cy, baseVx, baseVy, spec, sourceBall) {
   const n = spec.n || 1;
   const made = [];
   const push = (vx, vy, ox = 0, oy = 0) => {
+    // Never birth a ball on a perfectly vertical heading (it only ever
+    // bounces up/down a column): nudge near-vertical spawns by 6°.
+    const sp = Math.hypot(vx, vy) || 1;
+    if (Math.abs(vx) < 0.05 * sp) {
+      const r = rotateVec(vx, vy, (made.length % 2 ? 6 : -6));
+      vx = r.vx; vy = r.vy;
+    }
     const b = spawnBall(sim, cx + ox, cy + oy, vx, vy, { dmgBonus: sourceBall ? sourceBall.dmgBonus : 0 });
     if (b) made.push(b);
   };
@@ -337,16 +344,18 @@ function portalPair(sim, block) {
   return others[0] || null;
 }
 function portalExitVel(sim, mode, ball) {
+  // Every exit transform preserves the incoming angle structure (rotations /
+  // reflections of the velocity) — no portal ever forces a cardinal direction.
   switch (mode) {
-    case 'up': return degFromUp(0, 1);
-    case 'down': return degFromUp(180, 1);
-    case 'left': return degFromUp(-90, 1);
-    case 'right': return degFromUp(90, 1);
+    case 'rotate-35': return rotateVec(ball.vx, ball.vy, -35);
+    case 'rotate35': return rotateVec(ball.vx, ball.vy, 35);
+    case 'rotate-70': return rotateVec(ball.vx, ball.vy, -70);
+    case 'rotate70': return rotateVec(ball.vx, ball.vy, 70);
     case 'reverse': return { vx: -ball.vx, vy: -ball.vy };
     case 'rotate90': return rotateVec(ball.vx, ball.vy, 90);
     case 'mirrorX': return { vx: -ball.vx, vy: ball.vy };
     case 'mirrorY': return { vx: ball.vx, vy: -ball.vy };
-    case 'random': { const degs = [-70, -45, -20, 0, 20, 45, 70, 180]; return degFromUp(degs[Math.floor(sim.rng() * degs.length)], 1); }
+    case 'chaos': { const degs = [-160, -120, -80, -50, 50, 80, 120, 160]; return rotateVec(ball.vx, ball.vy, degs[Math.floor(sim.rng() * degs.length)]); }
     default: return { vx: ball.vx, vy: ball.vy };
   }
 }
@@ -423,26 +432,34 @@ function reflectFor(sim, block, ball, normal) {
   ball.bounces++;
   ball.justBounced = true;
   if (ball.bounces > 260) { ball.dead = true; ev(sim, { kind: 'ballFade', x: ball.x, y: ball.y }); return; }
-  if (fx.mirror === 'slash') { const { vx, vy } = ball; setBallVel(ball, -vy, -vx); }
-  else if (fx.mirror === 'bslash') { const { vx, vy } = ball; setBallVel(ball, vy, vx); }
-  else if (fx.cycleDeflect) {
-    const deg = fx.cycleDeflect.angles[block.cycleIdx % fx.cycleDeflect.angles.length]; block.cycleIdx++;
-    const v = degFromUp(deg, 1); setBallVel(ball, v.vx, v.vy);
-  } else if (fx.randomDeflect) {
-    const degs = [-75, -55, -35, -15, 15, 35, 55, 75];
-    const v = degFromUp(degs[Math.floor(sim.rng() * degs.length)], 1); setBallVel(ball, v.vx, v.vy);
-  } else if (fx.deflect) {
-    if (fx.deflect.reverse) setBallVel(ball, -ball.vx, -ball.vy);
-    else { const v = degFromUp(fx.deflect.deg, 1); setBallVel(ball, v.vx, v.vy); }
-    if (fx.deflect.speedMul) ball.speedFactor = clamp(ball.speedFactor * fx.deflect.speedMul, 0.45, 2);
-    if (fx.deflect.dmgBonus) ball.dmgBonus = Math.min(6, ball.dmgBonus + fx.deflect.dmgBonus);
+  if (fx.plane || fx.cyclePlane || fx.randomPlane || fx.retroreflect) {
+    // True planar reflection: angle-in = angle-out across the surface plane.
+    // plane.deg = surface line angle from horizontal. Retroreflector uses the
+    // incoming direction itself as the plane normal (corner-cube behaviour).
+    let nx, ny;
+    if (fx.retroreflect) {
+      const m = Math.hypot(ball.vx, ball.vy) || 1;
+      nx = -ball.vx / m; ny = -ball.vy / m;
+    } else {
+      let deg;
+      if (fx.plane) deg = fx.plane.deg;
+      else if (fx.cyclePlane) { deg = fx.cyclePlane.angles[block.cycleIdx % fx.cyclePlane.angles.length]; block.cycleIdx++; }
+      else deg = 10 + sim.rng() * 70; // randomPlane: 10..80°
+      const rad = (deg * Math.PI) / 180;
+      nx = -Math.sin(rad); ny = Math.cos(rad);
+    }
+    const d = ball.vx * nx + ball.vy * ny;
+    setBallVel(ball, ball.vx - 2 * d * nx, ball.vy - 2 * d * ny);
+    // Separation safety for back-face hits (reflection would re-enter the tile).
+    separateExit(ball, normal);
+    const pl = fx.plane;
+    if (pl && pl.speedMul) { ball.speedFactor = clamp(ball.speedFactor * pl.speedMul, 0.45, 2); normBall(ball); }
+    if (pl && pl.dmgBonus) ball.dmgBonus = Math.min(6, ball.dmgBonus + pl.dmgBonus);
   } else {
     if (normal.x !== 0) ball.vx = -ball.vx;
     if (normal.y !== 0) ball.vy = -ball.vy;
     normBall(ball);
   }
-  // Mirrors/deflectors (non-specular exits) must separate from the face hit.
-  if (fx.mirror || fx.cycleDeflect || fx.randomDeflect || fx.deflect) separateExit(ball, normal);
   if (fx.onHitReturnBonus) ball.dmgBonus = Math.min(6, ball.dmgBonus + fx.onHitReturnBonus);
   if (fx.onHitSpeed) { ball.speedFactor = clamp(ball.speedFactor * fx.onHitSpeed.factor, 0.45, 2); normBall(ball); }
   ev(sim, { kind: 'bounce', x: ball.x, y: ball.y });
@@ -510,12 +527,20 @@ function stepBall(sim, ball, h) {
   if (ball.justBounced) {
     ball.justBounced = false;
     const sp = Math.hypot(ball.vx, ball.vy) || BALL_SPEED;
-    if (Math.abs(ball.vx) < 0.14 * sp) ball.vertStreak = (ball.vertStreak || 0) + 1; else ball.vertStreak = 0;
-    if (ball.vertStreak >= 2) {
+    const ax = Math.abs(ball.vx) / sp;
+    // Escalating nudge: a perfectly vertical rebound (ax<0.06) is tilted 4°
+    // on the FIRST bounce and 9° more on the next — loops break immediately
+    // instead of after several visible up/down jumps. Specular bounces with
+    // a healthy horizontal component are never touched.
+    if (ax < 0.14) ball.vertStreak = (ball.vertStreak || 0) + 1; else ball.vertStreak = 0;
+    let tilt = 0;
+    if (ax < 0.06) tilt = ball.vertStreak >= 2 ? 9 : 4;
+    else if (ball.vertStreak >= 2) tilt = 9;
+    if (tilt) {
       const dir = ball.bounces % 2 ? 1 : -1;
-      const r = rotateVec(ball.vx, ball.vy, dir * 9);
+      const r = rotateVec(ball.vx, ball.vy, dir * tilt);
       setBallVel(ball, r.vx, r.vy);
-      ball.vertStreak = 0;
+      if (ball.vertStreak >= 2) ball.vertStreak = 0;
       ev(sim, { kind: 'unstick', x: ball.x, y: ball.y });
     }
   }
@@ -690,10 +715,15 @@ export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null)
   };
   const applyStreak = () => {
     const sp = Math.hypot(vx, vy) || BALL_SPEED;
-    if (Math.abs(vx) < 0.14 * sp) vStreak++; else vStreak = 0;
-    if (vStreak >= 2) {
-      const r = rotateVec(vx, vy, (bounces % 2 ? 1 : -1) * 9);
-      vx = r.vx; vy = r.vy; vStreak = 0;
+    const ax = Math.abs(vx) / sp;
+    if (ax < 0.14) vStreak++; else vStreak = 0;
+    let tilt = 0;
+    if (ax < 0.06) tilt = vStreak >= 2 ? 9 : 4;
+    else if (vStreak >= 2) tilt = 9;
+    if (tilt) {
+      const r = rotateVec(vx, vy, (bounces % 2 ? 1 : -1) * tilt);
+      vx = r.vx; vy = r.vy;
+      if (vStreak >= 2) vStreak = 0;
     }
   };
   const damageClone = (b) => {
@@ -720,15 +750,15 @@ export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null)
         if (!pair) continue;
         const mode = p.def.fx.portal.mode;
         let evx = vx, evy = vy;
-        if (mode === 'up') { const v = degFromUp(0, 1); evx = v.vx; evy = v.vy; }
-        else if (mode === 'down') { const v = degFromUp(180, 1); evx = v.vx; evy = v.vy; }
-        else if (mode === 'left') { const v = degFromUp(-90, 1); evx = v.vx; evy = v.vy; }
-        else if (mode === 'right') { const v = degFromUp(90, 1); evx = v.vx; evy = v.vy; }
+        if (mode === 'rotate-35') { const r = rotateVec(vx, vy, -35); evx = r.vx; evy = r.vy; }
+        else if (mode === 'rotate35') { const r = rotateVec(vx, vy, 35); evx = r.vx; evy = r.vy; }
+        else if (mode === 'rotate-70') { const r = rotateVec(vx, vy, -70); evx = r.vx; evy = r.vy; }
+        else if (mode === 'rotate70') { const r = rotateVec(vx, vy, 70); evx = r.vx; evy = r.vy; }
         else if (mode === 'reverse') { evx = -vx; evy = -vy; }
         else if (mode === 'rotate90') { const r = rotateVec(vx, vy, 90); evx = r.vx; evy = r.vy; }
         else if (mode === 'mirrorX') { evx = -vx; }
         else if (mode === 'mirrorY') { evy = -vy; }
-        else if (mode === 'random') { const degs = [-70, -45, -20, 0, 20, 45, 70, 180]; const v = degFromUp(degs[portalHits % degs.length], 1); evx = v.vx; evy = v.vy; }
+        else if (mode === 'chaos') { const degs = [-160, -120, -80, -50, 50, 80, 120, 160]; const r = rotateVec(vx, vy, degs[portalHits % degs.length]); evx = r.vx; evy = r.vy; }
         const sp = Math.hypot(evx, evy) || BALL_SPEED;
         const ux = evx / sp, uy = evy / sp;
         let tExit = Infinity;
@@ -763,17 +793,21 @@ export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null)
         else { nx = 1; ny = 0; }
         const fx = b.def.fx;
         let special = false;
-        if (fx.mirror === 'slash') { const tvx = vx; vx = -vy; vy = -tvx; special = true; }
-        else if (fx.mirror === 'bslash') { const tvx = vx; vx = vy; vy = tvx; special = true; }
-        else if (fx.cycleDeflect) {
-          const deg = fx.cycleDeflect.angles[st.cycle % fx.cycleDeflect.angles.length]; st.cycle++;
-          const v = degFromUp(deg, 1); vx = v.vx * BALL_SPEED; vy = v.vy * BALL_SPEED; special = true;
-        } else if (fx.randomDeflect) {
-          const degs = [-75, -55, -35, -15, 15, 35, 55, 75];
-          const v = degFromUp(degs[st.cycle++ % degs.length], 1); vx = v.vx * BALL_SPEED; vy = v.vy * BALL_SPEED; special = true;
-        } else if (fx.deflect) {
-          if (fx.deflect.reverse) { vx = -vx; vy = -vy; }
-          else { const v = degFromUp(fx.deflect.deg, 1); vx = v.vx * BALL_SPEED; vy = v.vy * BALL_SPEED; }
+        if (fx.plane || fx.cyclePlane || fx.randomPlane || fx.retroreflect) {
+          let pnx, pny;
+          if (fx.retroreflect) {
+            const m = Math.hypot(vx, vy) || 1;
+            pnx = -vx / m; pny = -vy / m;
+          } else {
+            let deg;
+            if (fx.plane) deg = fx.plane.deg;
+            else if (fx.cyclePlane) { deg = fx.cyclePlane.angles[st.cycle % fx.cyclePlane.angles.length]; st.cycle++; }
+            else { const degs = [12, 27, 41, 58, 71]; deg = degs[st.cycle++ % degs.length]; }
+            const rad = (deg * Math.PI) / 180;
+            pnx = -Math.sin(rad); pny = Math.cos(rad);
+          }
+          const d = vx * pnx + vy * pny;
+          vx = vx - 2 * d * pnx; vy = vy - 2 * d * pny;
           special = true;
         } else {
           if (nx) vx = nx < 0 ? -Math.abs(vx) : Math.abs(vx);

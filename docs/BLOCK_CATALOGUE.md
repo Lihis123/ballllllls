@@ -34,26 +34,26 @@ Every block type in the game, generated from `src/blocks.js`. Mirrors, portals a
 | 28 | Hail Splitter | Splitter | 2 | 400 | Births 12 balls along the same line. |
 | 29 | Phoenix Pod | Splitter | 4 | 600 | Births 4 balls on death; may birth more when hit. |
 | 30 | Nova Splitter | Splitter | 4 | 650 | Births 10 balls in a radial burst. |
-| 31 | Mirror \\ | Reflector | ∞ (utility) | — | Indestructible \ mirror. Swaps vx/vy. |
-| 32 | Mirror / | Reflector | ∞ (utility) | — | Indestructible / mirror. |
-| 33 | Deflector Up | Reflector | ∞ (utility) | — | Sends balls up, away from the face you hit. |
-| 34 | Deflector Down | Reflector | ∞ (utility) | — | Sends balls down, away from the face you hit. |
-| 35 | Deflector Left | Reflector | ∞ (utility) | — | Sends balls left, away from the face you hit. |
-| 36 | Deflector Right | Reflector | ∞ (utility) | — | Sends balls right, away from the face you hit. |
-| 37 | Turbo Bumper | Reflector | ∞ (utility) | — | Bounces balls up (face-relative), faster & harder-hitting. |
-| 38 | Prism Deflector | Reflector | ∞ (utility) | — | Cycles through 4 exit angles each hit. |
-| 39 | Randomizer | Reflector | ∞ (utility) | — | Sends each ball off at a random direct angle. |
-| 40 | Reverser | Reflector | ∞ (utility) | — | Sends every ball back the way it came, away from the face hit. |
+| 31 | Mirror \\ | Reflector | ∞ (utility) | — | Indestructible 45° mirror plane. True reflection. |
+| 32 | Mirror / | Reflector | ∞ (utility) | — | Indestructible 45° mirror plane. True reflection. |
+| 33 | Ramp 20° | Reflector | ∞ (utility) | — | Shallow 20° ramp plane: gentle true reflection. |
+| 34 | Ramp 70° | Reflector | ∞ (utility) | — | Steep 70° ramp plane: sharp true reflection. |
+| 35 | Mirror 35° | Reflector | ∞ (utility) | — | 35° mirror plane: reflects at the true incidence angle. |
+| 36 | Mirror 55° | Reflector | ∞ (utility) | — | 55° mirror plane: reflects at the true incidence angle. |
+| 37 | Turbo Bumper | Reflector | ∞ (utility) | — | 50° bumper plane: true reflection, +35% speed, +1 damage. |
+| 38 | Prism Deflector | Reflector | ∞ (utility) | — | Cycles its surface angle 15°→35°→55°→75° each hit. True reflection. |
+| 39 | Randomizer | Reflector | ∞ (utility) | — | Reflects off a random surface angle (10°–80°) each hit. |
+| 40 | Retroreflector | Reflector | ∞ (utility) | — | Corner-cube retroreflector: sends every ball exactly back the way it came. |
 | 41 | Portal: Preserve | Portal | ∞ (utility) | — | Teleport to its pair, velocity preserved. |
-| 42 | Portal: Up | Portal | ∞ (utility) | — | Exit pair fires balls up. |
-| 43 | Portal: Down | Portal | ∞ (utility) | — | Exit pair fires balls down. |
-| 44 | Portal: Left | Portal | ∞ (utility) | — | Exit pair fires balls left. |
-| 45 | Portal: Right | Portal | ∞ (utility) | — | Exit pair fires balls right. |
+| 42 | Portal: Tilt -35° | Portal | ∞ (utility) | — | Exit pair rotates velocity by -35°. |
+| 43 | Portal: Tilt +35° | Portal | ∞ (utility) | — | Exit pair rotates velocity by +35°. |
+| 44 | Portal: Tilt -70° | Portal | ∞ (utility) | — | Exit pair rotates velocity by -70°. |
+| 45 | Portal: Tilt +70° | Portal | ∞ (utility) | — | Exit pair rotates velocity by +70°. |
 | 46 | Portal: Reverse | Portal | ∞ (utility) | — | Exit pair fires balls backwards. |
 | 47 | Portal: Rotate | Portal | ∞ (utility) | — | Exit pair rotates velocity 90° clockwise. |
 | 48 | Portal: Mirror X | Portal | ∞ (utility) | — | Exit pair mirrors horizontal velocity. |
 | 49 | Portal: Mirror Y | Portal | ∞ (utility) | — | Exit pair mirrors vertical velocity. |
-| 50 | Portal: Chaos | Portal | ∞ (utility) | — | Exit pair picks a random direct angle. |
+| 50 | Portal: Chaos Spin | Portal | ∞ (utility) | — | Exit pair spins velocity by a random angle. |
 | 51 | Duo Gate | Gate | ∞ (utility) | — | Ball passes through — and a twin joins it. |
 | 52 | Tri Gate | Gate | ∞ (utility) | — | One ball in, three balls out. |
 | 53 | Echo Gate | Gate | ∞ (utility) | — | Spawns a horizontally mirrored twin. |

@@ -6,7 +6,7 @@ import { LEVELS, generateEndless } from '../src/levels.js';
 // Every fx key the engine understands — a typo here means a dead effect.
 const KNOWN_FX = new Set([
   'crumble', 'flammable', 'explode', 'spawnBallsOnDeath', 'spawnBallsOnHit',
-  'mirror', 'deflect', 'cycleDeflect', 'randomDeflect', 'portal', 'gate',
+  'plane', 'cyclePlane', 'randomPlane', 'retroreflect', 'portal', 'gate',
   'igniteOnHit', 'igniteNeighboursOnDeath', 'chillNeighboursOnDeath',
   'chillRadiusOnDeath', 'chainZapOnHit', 'poisonOnHit', 'acidOnHit',
   'acidSplashOnDeath', 'pierce', 'empOnDeath', 'solarOnDeath', 'timedPulse',

@@ -45,28 +45,31 @@ export const BLOCKS = [
   B(30, 'Nova Splitter', 'Splitter', 'nova',  ['#ffe29a', '#c26a10'], 4, 650, { spawnBallsOnDeath: { n: 10, pattern: 'radial' } }, 'Births 10 balls in a radial burst.'),
 
   // ---- D: REFLECTORS (31-40, indestructible) --------------------------------
-  B(31, 'Mirror \\',     'Reflector','mirror-bslash',['#d8ecff','#7fa8d8'], 999, 0, { mirror: 'bslash' }, 'Indestructible \\ mirror. Swaps vx/vy.', { utility: true }),
-  B(32, 'Mirror /',      'Reflector','mirror-slash', ['#d8ecff','#7fa8d8'], 999, 0, { mirror: 'slash' }, 'Indestructible / mirror.', { utility: true }),
-  B(33, 'Deflector Up',  'Reflector','deflect-up',   ['#ffd8a8','#c27a1e'], 999, 0, { deflect: { deg: 0 } }, 'Sends balls up, away from the face you hit.', { utility: true }),
-  B(34, 'Deflector Down','Reflector','deflect-down', ['#ffd8a8','#c27a1e'], 999, 0, { deflect: { deg: 180 } }, 'Sends balls down, away from the face you hit.', { utility: true }),
-  B(35, 'Deflector Left','Reflector','deflect-left', ['#ffd8a8','#c27a1e'], 999, 0, { deflect: { deg: -90 } }, 'Sends balls left, away from the face you hit.', { utility: true }),
-  B(36, 'Deflector Right','Reflector','deflect-right',['#ffd8a8','#c27a1e'],999, 0, { deflect: { deg: 90 } }, 'Sends balls right, away from the face you hit.', { utility: true }),
-  B(37, 'Turbo Bumper',  'Reflector','bumper',  ['#ff9db0', '#c2183f'], 999, 0, { deflect: { deg: 0, speedMul: 1.35, dmgBonus: 1 } }, 'Bounces balls up (face-relative), faster & harder-hitting.', { utility: true }),
-  B(38, 'Prism Deflector','Reflector','prism', ['#f0b8ff', '#8a2be2'], 999, 0, { cycleDeflect: { angles: [-60, -20, 20, 60] } }, 'Cycles through 4 exit angles each hit.', { utility: true }),
-  B(39, 'Randomizer',    'Reflector','dice',    ['#b8ffd8', '#128a5e'], 999, 0, { randomDeflect: true }, 'Sends each ball off at a random direct angle.', { utility: true }),
-  B(40, 'Reverser',      'Reflector','reverse', ['#ffb8b8', '#a81e1e'], 999, 0, { deflect: { deg: 0, reverse: true } }, 'Sends every ball back the way it came, away from the face hit.', { utility: true }),
+  // Planar reflectors: ball reflects across the surface plane at the true
+  // incidence angle (angle-in = angle-out), exactly like a physical mirror.
+  // `plane.deg` = surface line angle from horizontal (degrees).
+  B(31, 'Mirror \\',     'Reflector','mirror-bslash',['#d8ecff','#7fa8d8'], 999, 0, { plane: { deg: 45 } }, 'Indestructible 45° mirror plane. True reflection.', { utility: true }),
+  B(32, 'Mirror /',      'Reflector','mirror-slash', ['#d8ecff','#7fa8d8'], 999, 0, { plane: { deg: -45 } }, 'Indestructible 45° mirror plane. True reflection.', { utility: true }),
+  B(33, 'Ramp 20°',      'Reflector','ramp-a',  ['#ffd8a8','#c27a1e'], 999, 0, { plane: { deg: 20 } }, 'Shallow 20° ramp plane: gentle true reflection.', { utility: true }),
+  B(34, 'Ramp 70°',      'Reflector','ramp-b',  ['#ffd8a8','#c27a1e'], 999, 0, { plane: { deg: 70 } }, 'Steep 70° ramp plane: sharp true reflection.', { utility: true }),
+  B(35, 'Mirror 35°',    'Reflector','ramp-c',  ['#ffd8a8','#c27a1e'], 999, 0, { plane: { deg: 35 } }, '35° mirror plane: reflects at the true incidence angle.', { utility: true }),
+  B(36, 'Mirror 55°',    'Reflector','ramp-d',  ['#ffd8a8','#c27a1e'], 999, 0, { plane: { deg: 55 } }, '55° mirror plane: reflects at the true incidence angle.', { utility: true }),
+  B(37, 'Turbo Bumper',  'Reflector','bumper',  ['#ff9db0', '#c2183f'], 999, 0, { plane: { deg: 50, speedMul: 1.35, dmgBonus: 1 } }, '50° bumper plane: true reflection, +35% speed, +1 damage.', { utility: true }),
+  B(38, 'Prism Deflector','Reflector','prism', ['#f0b8ff', '#8a2be2'], 999, 0, { cyclePlane: { angles: [15, 35, 55, 75] } }, 'Cycles its surface angle 15°→35°→55°→75° each hit. True reflection.', { utility: true }),
+  B(39, 'Randomizer',    'Reflector','dice',    ['#b8ffd8', '#128a5e'], 999, 0, { randomPlane: true }, 'Reflects off a random surface angle (10°–80°) each hit.', { utility: true }),
+  B(40, 'Retroreflector','Reflector','reverse', ['#ffb8b8', '#a81e1e'], 999, 0, { retroreflect: true }, 'Corner-cube retroreflector: sends every ball exactly back the way it came.', { utility: true }),
 
   // ---- E: PORTALS (41-50, indestructible, placed in pairs) ------------------
   B(41, 'Portal: Preserve', 'Portal', 'portal', ['#a8c8ff', '#2b4bd8'], 999, 0, { portal: { mode: 'preserve' } }, 'Teleport to its pair, velocity preserved.', { utility: true }),
-  B(42, 'Portal: Up',    'Portal', 'portal', ['#a8c8ff', '#2b4bd8'], 999, 0, { portal: { mode: 'up' } }, 'Exit pair fires balls up.', { utility: true }),
-  B(43, 'Portal: Down',  'Portal', 'portal', ['#c8a8ff', '#6a2bd8'], 999, 0, { portal: { mode: 'down' } }, 'Exit pair fires balls down.', { utility: true }),
-  B(44, 'Portal: Left',  'Portal', 'portal', ['#a8e8ff', '#1e7ab8'], 999, 0, { portal: { mode: 'left' } }, 'Exit pair fires balls left.', { utility: true }),
-  B(45, 'Portal: Right', 'Portal', 'portal', ['#a8e8ff', '#1e7ab8'], 999, 0, { portal: { mode: 'right' } }, 'Exit pair fires balls right.', { utility: true }),
+  B(42, 'Portal: Tilt -35°', 'Portal', 'portal', ['#a8c8ff', '#2b4bd8'], 999, 0, { portal: { mode: 'rotate-35' } }, 'Exit pair rotates velocity by -35°.', { utility: true }),
+  B(43, 'Portal: Tilt +35°', 'Portal', 'portal', ['#c8a8ff', '#6a2bd8'], 999, 0, { portal: { mode: 'rotate35' } }, 'Exit pair rotates velocity by +35°.', { utility: true }),
+  B(44, 'Portal: Tilt -70°', 'Portal', 'portal', ['#a8e8ff', '#1e7ab8'], 999, 0, { portal: { mode: 'rotate-70' } }, 'Exit pair rotates velocity by -70°.', { utility: true }),
+  B(45, 'Portal: Tilt +70°', 'Portal', 'portal', ['#a8e8ff', '#1e7ab8'], 999, 0, { portal: { mode: 'rotate70' } }, 'Exit pair rotates velocity by +70°.', { utility: true }),
   B(46, 'Portal: Reverse','Portal','portal', ['#ffb8c8', '#b81e4f'], 999, 0, { portal: { mode: 'reverse' } }, 'Exit pair fires balls backwards.', { utility: true }),
   B(47, 'Portal: Rotate','Portal', 'portal', ['#d8a8ff', '#7a1eb8'], 999, 0, { portal: { mode: 'rotate90' } }, 'Exit pair rotates velocity 90° clockwise.', { utility: true }),
   B(48, 'Portal: Mirror X','Portal','portal',['#a8ffd8', '#12966e'], 999, 0, { portal: { mode: 'mirrorX' } }, 'Exit pair mirrors horizontal velocity.', { utility: true }),
   B(49, 'Portal: Mirror Y','Portal','portal',['#a8ffd8', '#12966e'], 999, 0, { portal: { mode: 'mirrorY' } }, 'Exit pair mirrors vertical velocity.', { utility: true }),
-  B(50, 'Portal: Chaos', 'Portal', 'portal', ['#ffe8a8', '#b88a12'], 999, 0, { portal: { mode: 'random' } }, 'Exit pair picks a random direct angle.', { utility: true }),
+  B(50, 'Portal: Chaos Spin', 'Portal', 'portal', ['#ffe8a8', '#b88a12'], 999, 0, { portal: { mode: 'chaos' } }, 'Exit pair spins velocity by a random angle.', { utility: true }),
 
   // ---- F: GATES (51-60, indestructible pass-through) ------------------------
   B(51, 'Duo Gate',      'Gate', 'gate', ['#8affd8', '#0e9e6e'], 999, 0, { gate: { mode: 'clone', count: 2 } }, 'Ball passes through — and a twin joins it.', { utility: true }),

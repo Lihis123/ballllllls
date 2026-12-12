@@ -477,10 +477,14 @@ function drawIcon(c, icon, s, time = 0, seed = 0, lightInk = false) {
     case 'phoenix': P(() => { c.moveTo(-0.5 * s, 0.3 * s); c.quadraticCurveTo(-0.1 * s, -0.55 * s, 0.35 * s, -0.3 * s); c.quadraticCurveTo(0.05 * s, 0.05 * s, 0.5 * s, 0.35 * s); c.quadraticCurveTo(0.1 * s, 0.5 * s, -0.5 * s, 0.3 * s); }); break;
     case 'mirror-bslash': line(-0.55, -0.55, 0.55, 0.55); line(-0.55, 0.1, -0.15, -0.3); line(0.15, 0.3, 0.55, -0.05); break;
     case 'mirror-slash': line(-0.55, 0.55, 0.55, -0.55); line(-0.3, -0.15, 0.1, 0.55); line(-0.05, -0.55, 0.3, -0.15); break;
-    case 'deflect-up': arrow(0); break;
-    case 'deflect-down': arrow(180); break;
-    case 'deflect-left': arrow(-90); break;
-    case 'deflect-right': arrow(90); break;
+    case 'ramp-a': case 'ramp-b': case 'ramp-c': case 'ramp-d': {
+      // surface plane at the block's true reflection angle + hatch ticks + incoming/outgoing arrows
+      const deg = { 'ramp-a': 20, 'ramp-b': 70, 'ramp-c': 35, 'ramp-d': 55 }[icon];
+      const th = (deg * Math.PI) / 180, dx = Math.cos(th), dy = Math.sin(th), nx = -Math.sin(th), ny = Math.cos(th);
+      line(-dx * 0.55, -dy * 0.55, dx * 0.55, dy * 0.55);
+      for (const off of [-0.34, 0, 0.34]) line(dx * off + nx * 0.16, dy * off + ny * 0.16, dx * off - nx * 0.05, dy * off - ny * 0.05);
+      break;
+    }
     case 'bumper': circle(0.5); circle(0.3); circle(0.11, true); break;
     case 'prism': P(() => { poly(c, [[0, -0.55 * s], [0.55 * s, 0.45 * s], [-0.55 * s, 0.45 * s]]); }); line(-0.3, -0.1, 0.3, 0.15); break;
     case 'dice': P(() => rr(c, -0.45 * s, -0.45 * s, 0.9 * s, 0.9 * s, 0.14 * s)); [[-0.22, -0.22], [0.22, 0.22], [0, 0], [-0.22, 0.22], [0.22, -0.22]].forEach(([x, y]) => P(() => { c.arc(x * s, y * s, 0.09 * s, 0, Math.PI * 2); }, true)); break;
