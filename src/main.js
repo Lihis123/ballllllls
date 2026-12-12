@@ -105,6 +105,11 @@ for (let id = 1; id <= 100; id++) {
   img.src = `assets/blocks/block-${String(id).padStart(3, '0')}.png`;
   blockSprites[id] = img;
 }
+// Blender-rendered shooter turret (tools/blender_shooter.py), points up-screen.
+const shooterImg = new Image();
+shooterImg.src = 'assets/shooter.png';
+const SHOOTER_PIVOT = { x: 256, y: 268 };
+const SHOOTER_RES = 512;
 const stars = Array.from({ length: 110 }, () => ({
   x: Math.random() * FIELD_W, y: Math.random() * FIELD_H,
   r: Math.random() * 1.8 + 0.4, p: Math.random() * Math.PI * 2,
@@ -806,39 +811,46 @@ function render(nowMs) {
 
 function drawShooter(t) {
   const recoilPx = recoil; recoil = Math.max(0, recoil - 0.6);
+  const aiming = sim && sim.phase === 'aim';
   ctx.save();
   ctx.translate(SHOOTER.x, SHOOTER.y);
-  // platform
-  ctx.fillStyle = '#2a1a5e';
-  ctx.beginPath(); ctx.ellipse(0, 26, 62, 18, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = 'rgba(150,220,255,0.8)'; ctx.lineWidth = 3; ctx.stroke();
-  // queued balls arc (visual only)
-  if (sim && sim.phase === 'aim') {
+  // static ground shadow + (aim-phase) pulse ring under the unit
+  const sh = ctx.createRadialGradient(0, 14, 6, 0, 14, 66);
+  sh.addColorStop(0, 'rgba(0,0,0,0.55)'); sh.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = sh;
+  ctx.beginPath(); ctx.ellipse(0, 14, 66, 24, 0, 0, Math.PI * 2); ctx.fill();
+  if (aiming) {
+    ctx.strokeStyle = `rgba(92,225,255,${0.35 + 0.25 * Math.sin(t * 3.2)})`;
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.ellipse(0, 8, 70, 25, 0, 0, Math.PI * 2); ctx.stroke();
+  }
+  // queued balls arc (visual only) — glowing spheres like the projectiles
+  if (aiming) {
     const q = Math.min(sim.pending, 9);
     for (let i = 0; i < q; i++) {
       const a = Math.PI * (0.15 + 0.7 * (i / Math.max(1, q - 1 || 1)));
-      const bx = Math.cos(a) * 84, by = 26 - Math.sin(a) * 30;
-      ctx.fillStyle = '#ffe29a'; ctx.beginPath(); ctx.arc(bx, by, 7, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = 'rgba(120,60,10,0.6)'; ctx.lineWidth = 1.5; ctx.stroke();
+      const bx = Math.cos(a) * 88, by = 26 - Math.sin(a) * 32;
+      const g = ctx.createRadialGradient(bx - 2.5, by - 2.5, 1, bx, by, 8);
+      g.addColorStop(0, '#ffffff'); g.addColorStop(0.55, '#ffe29a'); g.addColorStop(1, '#ff9a3d');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(bx, by, 7.5, 0, Math.PI * 2); ctx.fill();
     }
   }
-  // barrel
+  // turret (Blender sprite, rotated to aim; vector fallback until loaded)
   const a = (sim && sim.phase === 'firing' ? sim.aimAngle : aimAngle) * Math.PI / 180;
   ctx.rotate(a);
-  ctx.translate(0, recoilPx);
-  const bg = ctx.createLinearGradient(-14, 10, 14, -44);
-  bg.addColorStop(0, '#7a5cff'); bg.addColorStop(1, '#3d2a8f');
-  rr(ctx, -15, -52, 30, 62, 12); ctx.fillStyle = bg; ctx.fill();
-  ctx.strokeStyle = 'rgba(200,180,255,0.9)'; ctx.lineWidth = 2.5; ctx.stroke();
-  ctx.beginPath(); ctx.arc(0, -52, 13, 0, Math.PI * 2); ctx.fillStyle = '#241058'; ctx.fill();
-  ctx.strokeStyle = '#5ce1ff'; ctx.stroke();
+  ctx.translate(0, recoilPx * 0.7);
+  if (shooterImg.complete && shooterImg.naturalWidth) {
+    const DW = 240, sc = DW / SHOOTER_RES;
+    ctx.drawImage(shooterImg, -SHOOTER_PIVOT.x * sc, -SHOOTER_PIVOT.y * sc, DW, DW);
+  } else {
+    const bg = ctx.createLinearGradient(-14, 10, 14, -44);
+    bg.addColorStop(0, '#7a5cff'); bg.addColorStop(1, '#3d2a8f');
+    rr(ctx, -15, -52, 30, 62, 12); ctx.fillStyle = bg; ctx.fill();
+    ctx.strokeStyle = 'rgba(200,180,255,0.9)'; ctx.lineWidth = 2.5; ctx.stroke();
+    ctx.beginPath(); ctx.arc(0, -52, 13, 0, Math.PI * 2); ctx.fillStyle = '#241058'; ctx.fill();
+    ctx.strokeStyle = '#5ce1ff'; ctx.stroke();
+  }
   ctx.restore();
-  ctx.save();
-  ctx.translate(SHOOTER.x, SHOOTER.y);
-  ctx.fillStyle = '#ffd23f'; ctx.beginPath(); ctx.arc(0, 0, 11, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = '#fff3c4'; ctx.beginPath(); ctx.arc(-3, -3, 4, 0, Math.PI * 2); ctx.fill();
-  ctx.restore();
-  void t;
 }
 
 // ---------------- HUD ----------------

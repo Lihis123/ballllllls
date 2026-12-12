@@ -49,7 +49,7 @@ npm run build:web  # build www/ for Capacitor / Pages
 
 ### A note on graphics
 
-Block tiles are **Blender-rendered 3D sprites**: `tools/blender_blocks.py` builds a beveled slab with a lit top face in Blender (EEVEE, transparent background), with per-family materials (chrome reflectors, emissive explosives/elementals, coated gems, matte stone/wood), renders all 80 destructible/utility tiles to `assets/blocks/` (downscaled to 288px by `tools/downscale_sprites.py`), and the game composites its vector icons/badges onto the front face in code. Re-render anytime with Blender installed:
+Block tiles are **Blender-rendered 3D sprites**: `tools/blender_blocks.py` builds a beveled slab with a lit top face in Blender (EEVEE, transparent background), with per-family materials (chrome reflectors, emissive explosives/elementals, coated gems, matte stone/wood), renders all 80 destructible/utility tiles to `assets/blocks/` (downscaled to 288px by `tools/downscale_sprites.py`), and the game composites its vector icons/badges onto the front face in code. The shooter turret is likewise a Blender render (`tools/blender_shooter.py` → `assets/shooter.png`, rotated to the aim angle in-game). Re-render anytime with Blender installed:
 
 ```bash
 node tools/catalogue.mjs   # refresh tools/blocks_export.json source data (or export blocks)
