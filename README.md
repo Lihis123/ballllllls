@@ -49,7 +49,15 @@ npm run build:web  # build www/ for Capacitor / Pages
 
 ### A note on graphics
 
-ComfyUI was not installed on the development machine, and AI raster sprites are a poor fit for crisp grid blocks (scaling smear, no sharp HP badges). Instead the art pipeline is procedural like a sprite factory: `tools/generate_art.py` (Pillow) renders the nebula background and app icon at exact sizes, and every block face/icon is sharp vector art drawn in code (`drawIcon` in `src/main.js`) — resolution-independent on phones and desktops. Particles, glow, screenshake and synthesized sound are all generated at runtime; there are zero binary assets to license.
+Block tiles are **Blender-rendered 3D sprites**: `tools/blender_blocks.py` builds a beveled slab with a lit top face in Blender (EEVEE, transparent background), with per-family materials (chrome reflectors, emissive explosives/elementals, coated gems, matte stone/wood), renders all 80 destructible/utility tiles to `assets/blocks/` (downscaled to 288px by `tools/downscale_sprites.py`), and the game composites its vector icons/badges onto the front face in code. Re-render anytime with Blender installed:
+
+```bash
+node tools/catalogue.mjs   # refresh tools/blocks_export.json source data (or export blocks)
+blender -b --python tools/blender_blocks.py
+python tools/downscale_sprites.py
+```
+
+The nebula background and app icon are painted procedurally with Pillow (`tools/generate_art.py`); portals/gates stay animated vector draws in-game. Particles, glow, screenshake and synthesized sound are generated at runtime.
 
 ## Testing
 

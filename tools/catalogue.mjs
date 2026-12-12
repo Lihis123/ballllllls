@@ -11,4 +11,5 @@ for (const b of BLOCKS) {
 }
 mkdirSync(new URL('../docs', import.meta.url), { recursive: true });
 writeFileSync(new URL('../docs/BLOCK_CATALOGUE.md', import.meta.url), md);
-console.log(`wrote docs/BLOCK_CATALOGUE.md (${BLOCKS.length} blocks)`);
+writeFileSync(new URL('./blocks_export.json', import.meta.url), JSON.stringify(BLOCKS));
+console.log(`wrote docs/BLOCK_CATALOGUE.md + tools/blocks_export.json (${BLOCKS.length} blocks)`);

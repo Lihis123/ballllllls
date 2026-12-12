@@ -92,6 +92,19 @@ const toLogical = (clientX, clientY) => {
 
 const bgImg = new Image();
 bgImg.src = 'assets/bg-nebula.png';
+
+// Blender-rendered tile sprites (tools/blender_blocks.py): beveled slabs with
+// lit top faces. FRONT_RECT = front-face bounds in the 288px sprite, so the
+// sprite maps exactly onto the logical tile rect (icon/badges overlay here).
+const SPRITE_RES = 288;
+const SPRITE_FRONT = { x0: 52, y0: 86, x1: 236, y1: 273 };
+const blockSprites = {};
+for (let id = 1; id <= 100; id++) {
+  if (id >= 41 && id <= 60) continue; // portals/gates: animated vector draws
+  const img = new Image();
+  img.src = `assets/blocks/block-${String(id).padStart(3, '0')}.png`;
+  blockSprites[id] = img;
+}
 const stars = Array.from({ length: 110 }, () => ({
   x: Math.random() * FIELD_W, y: Math.random() * FIELD_H,
   r: Math.random() * 1.8 + 0.4, p: Math.random() * Math.PI * 2,
@@ -520,18 +533,33 @@ function drawBlockShape(c, def, x, y, w, h, o = {}) {
     rr(c, x, y, w, h, 14); c.fillStyle = g; c.fill();
     c.strokeStyle = 'rgba(255,255,255,0.5)'; c.lineWidth = 2.5; c.stroke();
   } else {
-    // Clean geometric tile: vertical gradient, crisp border, symmetric inner bevel.
-    const g = c.createLinearGradient(x, y, x, y + h);
-    g.addColorStop(0, def.color[0]); g.addColorStop(1, def.color[1]);
-    rr(c, x, y, w, h, 10); c.fillStyle = g; c.fill();
-    c.strokeStyle = burn ? '#ffb52e' : 'rgba(255,255,255,0.5)'; c.lineWidth = burn ? 4 : 2.5; c.stroke();
-    rr(c, x + 4, y + 4, w - 8, h - 8, 7);
-    c.strokeStyle = 'rgba(255,255,255,0.20)'; c.lineWidth = 2; c.stroke();
-    if (chill) { rr(c, x + 2, y + 2, w - 4, h - 4, 9); c.strokeStyle = '#a8ecff'; c.lineWidth = 3; c.stroke(); }
-    // centered medallion behind the icon (keeps every tile visually symmetric)
-    c.beginPath(); c.arc(cx, cy, Math.min(w, h) * 0.30, 0, Math.PI * 2);
-    c.fillStyle = 'rgba(255,255,255,0.16)'; c.fill();
-    c.strokeStyle = 'rgba(255,255,255,0.35)'; c.lineWidth = 2; c.stroke();
+    const spr = blockSprites[def.id];
+    if (spr && spr.complete && spr.naturalWidth) {
+      // Blender sprite: map front face onto tile (88% centered, so the lit top
+      // strip sits in the 8px gap instead of covering the tile above).
+      const sc = (w * 0.88) / (SPRITE_FRONT.x1 - SPRITE_FRONT.x0);
+      const fcxS = (SPRITE_FRONT.x0 + SPRITE_FRONT.x1) / 2, fcyS = (SPRITE_FRONT.y0 + SPRITE_FRONT.y1) / 2;
+      c.save();
+      if (o.shadow !== false) {
+        c.shadowColor = 'rgba(0,0,0,0.45)'; c.shadowBlur = 9; c.shadowOffsetY = 5;
+      }
+      c.drawImage(spr, cx - fcxS * sc, cy - fcyS * sc, SPRITE_RES * sc, SPRITE_RES * sc);
+      c.restore();
+      if (burn) { rr(c, x, y, w, h, 10); c.strokeStyle = '#ffb52e'; c.lineWidth = 4; c.stroke(); }
+      if (chill) { rr(c, x + 2, y + 2, w - 4, h - 4, 9); c.strokeStyle = '#a8ecff'; c.lineWidth = 3; c.stroke(); }
+    } else {
+      // Vector fallback (before sprite loads / if asset missing)
+      const g = c.createLinearGradient(x, y, x, y + h);
+      g.addColorStop(0, def.color[0]); g.addColorStop(1, def.color[1]);
+      rr(c, x, y, w, h, 10); c.fillStyle = g; c.fill();
+      c.strokeStyle = burn ? '#ffb52e' : 'rgba(255,255,255,0.5)'; c.lineWidth = burn ? 4 : 2.5; c.stroke();
+      rr(c, x + 4, y + 4, w - 8, h - 8, 7);
+      c.strokeStyle = 'rgba(255,255,255,0.20)'; c.lineWidth = 2; c.stroke();
+      if (chill) { rr(c, x + 2, y + 2, w - 4, h - 4, 9); c.strokeStyle = '#a8ecff'; c.lineWidth = 3; c.stroke(); }
+      c.beginPath(); c.arc(cx, cy, Math.min(w, h) * 0.30, 0, Math.PI * 2);
+      c.fillStyle = 'rgba(255,255,255,0.16)'; c.fill();
+      c.strokeStyle = 'rgba(255,255,255,0.35)'; c.lineWidth = 2; c.stroke();
+    }
   }
   // icon (ink chosen by tile luminance so it reads on light and dark blocks)
   const lum = (() => {
@@ -540,7 +568,7 @@ function drawBlockShape(c, def, x, y, w, h, o = {}) {
     return (0.299 * r + 0.587 * gg + 0.114 * b) / 255;
   })();
   c.save(); c.translate(cx, cy);
-  drawIcon(c, def.icon, Math.min(w, h) * 0.34, time, seed, lum < 0.42);
+  drawIcon(c, def.icon, Math.min(w, h) * 0.34, time, seed, lum < 0.5);
   c.restore();
   if (disabled) {
     c.globalAlpha *= 0.75;
@@ -935,6 +963,7 @@ window.BBB = {
   get level() { return currentLevel; },
   startLevel, launchSim, setAim, LEVELS, levelById,
   renderNow() { render(performance.now()); return true; },
+  spritesReady() { return Object.values(blockSprites).filter(i => i.complete && i.naturalWidth).length; },
   stepSeconds(sec = 1) {
     const n = Math.round(sec * 60);
     for (let i = 0; i < n && sim && sim.phase !== 'done'; i++) stepSimulation(sim, 1 / 60);
