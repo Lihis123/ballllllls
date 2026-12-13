@@ -294,6 +294,24 @@ test('aim preview follows portals and reports first hit', () => {
   assert.ok(jump, 'preview polyline should contain a portal teleport jump');
 });
 
+test('burst fans across a narrow cone; first ball stays on the aim line', () => {
+  const sim = createSimulation(lvl(['. . . . . . . . .'], 18), { seed: 1 });
+  launch(sim, 20);
+  const firstSeen = new Map();
+  for (let i = 0; i < 180 && firstSeen.size < 18; i++) {
+    stepSimulation(sim, 1 / 60);
+    for (const b of sim.balls) if (!firstSeen.has(b.id))
+      firstSeen.set(b.id, (Math.atan2(b.vx, -b.vy) * 180) / Math.PI);
+  }
+  assert.equal(firstSeen.size, 18);
+  const angles = [...firstSeen.entries()].sort((a, b) => a[0] - b[0]).map(([, a]) => a);
+  assert.ok(Math.abs(angles[0] - 20) < 0.6, `first ball on aim line: ${angles[0].toFixed(2)}`);
+  const offs = angles.map(a => a - 20);
+  assert.ok(Math.max(...offs) > 3, `spread reaches right: ${Math.max(...offs).toFixed(1)}`);
+  assert.ok(Math.min(...offs) < -3, `spread reaches left: ${Math.min(...offs).toFixed(1)}`);
+  assert.ok(offs.every(o => Math.abs(o) <= 4.6), `cone bounded: ${offs.map(o => o.toFixed(1)).join(',')}`);
+});
+
 test('soak: random angles never crash, NaN, or hang on any campaign level', () => {
   for (const l of LEVELS) {
     for (const ang of [-63, -17, 0, 22, 61]) {

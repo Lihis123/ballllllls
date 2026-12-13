@@ -13,6 +13,9 @@ export const BALL_SPEED = 640;
 export const SHOOTER = { x: FIELD_W / 2, y: 932 };
 export const MAX_BALLS_ALIVE = 220;
 export const MAX_TOTAL_BALLS = 900;
+// Burst cone: per-ball angle offsets (degrees) around the aim angle, cycled
+// deterministically. Index 0 is 0 so the previewed first ball is exact.
+export const BURST_SPREAD_DEG = [0, -1.1, 1.1, -2.2, 2.2, -3.3, 3.3, -4.4, 4.4];
 const MAX_SIM_TIME = 80;
 
 export function mulberry32(seed) {
@@ -618,12 +621,14 @@ export function stepSimulation(sim, dt) {
   }
 
   if (sim.phase === 'firing') {
-    // Spawn the burst stream.
+    // Spawn the burst stream: balls fan across a narrow cone around the aim
+    // angle (first ball dead-center so the aim preview stays exact).
     if (sim.pending > 0) {
       sim.spawnTimer -= dt;
       while (sim.spawnTimer <= 0 && sim.pending > 0) {
         sim.spawnTimer += 0.085;
-        const v = degFromUp(sim.aimAngle);
+        const spread = BURST_SPREAD_DEG[sim.spawnSeq % BURST_SPREAD_DEG.length];
+        const v = degFromUp(clamp(sim.aimAngle + spread, -78, 78));
         const off = (sim.spawnSeq % 5 - 2) * 3.2;
         const px = -v.vy / BALL_SPEED, py = v.vx / BALL_SPEED;
         spawnBall(sim, SHOOTER.x + px * off, SHOOTER.y + py * off, v.vx, v.vy, { silent: false });

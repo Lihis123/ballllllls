@@ -4,7 +4,7 @@
 // it is never shown to the player as the answer (only a vague hint after fails).
 
 // Verified winning angles (tools/solve.mjs sweep; asserted in tests).
-const SOL = { 1: 67, 2: -55, 3: -63, 4: 45, 5: -67, 6: -59, 7: 69, 8: -69, 9: -69, 10: -69, 11: 1, 12: -69, 13: 37, 14: 71, 15: 65, 16: -67, 17: -71, 18: 69, 19: -61, 20: -69, 21: 65, 22: -39, 23: -67, 24: -55, 25: 71, 26: -73, 27: -57, 28: 31, 29: 69, 30: -47, 31: 35, 32: -37, 33: -27, 34: -67, 35: -53 };
+const SOL = { 1: -55, 2: -63, 3: -31, 4: 51, 5: -59, 6: -65, 7: -67, 8: 57, 9: -63, 10: -67, 11: 1, 12: 61, 13: 35, 14: -61, 15: -65, 16: -61, 17: 71, 18: -67, 19: 71, 20: -63, 21: -59, 22: -63, 23: -63, 24: -55, 25: -57, 26: 31, 27: -65, 28: -57, 29: 37, 30: 43, 31: 1, 32: 1, 33: 27, 34: 63, 35: -49 };
 const L = (id, name, sub, hint, burst, rows) => ({
   id, name, sub, hint, burst, solutionAngle: SOL[id] ?? 0,
   rows: rows.map(r => r.trim().split(/\s+/)),
@@ -35,7 +35,7 @@ export const LEVELS = [
     '. 1 . 13 . 13 . 1 .',
     '. . 4 4 4 4 4 . .',
   ]),
-  L(4, 'Splitter Garden', 'Dead blocks give life', 'Splitters birth more balls when destroyed.', 8, [
+  L(4, 'Splitter Garden', 'Dead blocks give life', 'Splitters birth more balls when destroyed.', 12, [
     '. 1 1 1 4 1 1 1 .',
     '. 1 22 1 22 1 22 1 .',
     '. . . . . . . . .',
@@ -75,7 +75,7 @@ export const LEVELS = [
     '. . . . . . . . .',
     '. 4 4 . . . 4 4 .',
   ]),
-  L(10, 'Diamond Line', 'Twelve-hit diamonds', 'Splitter help required. Do not waste balls on clutter.', 20, [
+  L(10, 'Diamond Line', 'Twelve-hit diamonds', 'Splitter help required. Do not waste balls on clutter.', 26, [
     '. 8 . 8 . 8 . 8 .',
     '. 25 . 25 . 25 . 25 .',
     '. 1 1 1 1 1 1 1 .',
@@ -104,7 +104,7 @@ export const LEVELS = [
     '. 4 4 4 . 4 4 4 .',
     '. 1 . 1 . 1 . 1 .',
   ]),
-  L(15, 'Magnet Trouble', 'Fields bend fate', 'Magnets snap ball angles — plan around them.', 26, [
+  L(15, 'Magnet Trouble', 'Fields bend fate', 'Magnets snap ball angles — plan around them.', 36, [
     '. . 8 . . . 8 . .',
     '. 73 . . . . . 73 .',
     '. . . 8 . 8 . . .',
@@ -123,7 +123,7 @@ export const LEVELS = [
     '. 13 . . 13 . . 13 .',
     '. 1 1 . 1 1 . 1 1',
   ]),
-  L(18, 'Column Mortar', 'Vertical answers', 'Mortar Blocks blast whole columns.', 22, [
+  L(18, 'Column Mortar', 'Vertical answers', 'Mortar Blocks blast whole columns.', 32, [
     '. . . 17 . 17 . . .',
     '. 6 . 4 4 4 . 6 .',
     '. 6 . 4 . 4 . 6 .',
@@ -177,7 +177,7 @@ export const LEVELS = [
     '. 23 . 23 . 23 . 23 .',
     '. 4 . 4 . 4 . 4 .',
   ]),
-  L(26, 'Mini-Boss', 'Core #96', 'It pulses, explodes, and splits. Good luck.', 34, [
+  L(26, 'Mini-Boss', 'Core #96', 'It pulses, explodes, and splits. Good luck.', 40, [
     '. . . . 96 . . . .',
     '. 8 8 8 . 8 8 8 .',
     '. 92 . . . . . 92 .',
