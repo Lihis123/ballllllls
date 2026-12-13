@@ -59,6 +59,8 @@ python tools/downscale_sprites.py
 
 The nebula background and app icon are painted procedurally with Pillow (`tools/generate_art.py`); portals/gates stay animated vector draws in-game. Particles, glow, screenshake and synthesized sound are generated at runtime.
 
+Additional assets are produced with the local **AssetGen factory** (`C:\Antigravity\ComfyUI\assetgen.cmd`, port 8190) from `assetgen-jobs.yaml` in this repo: menu key art and background, game logo (Qwen typography), app icon, fireball projectile and explosion sprites (FLUX.2 Klein), five sound effects (Stable Audio 3), a 30s menu music loop (ACE-Step), a Wan 2.2 menu background video loop, and a Hunyuan3D turret GLB (`assets/3d/turret.glb`, source asset excluded from the web bundle). Regenerate with `assetgen.cmd run .\assetgen-jobs.yaml --json`.
+
 ## Testing
 
 `npm test` runs: catalogue integrity (100 unique blocks, valid effect keys), effect unit tests (explosions, splitters, mirrors, portals, gates, locks/keys, shields, armour, phasing, sponges, EMP, poison, splitter-armour spawning, heart ball bonuses…), determinism checks, a soak test firing random angles at every level (no crashes/NaNs/hangs), and the solvability assertion for all 35 levels. The game was also play-tested in a real browser (menu → aim → burst → win/fail flows, level select, encyclopedia).

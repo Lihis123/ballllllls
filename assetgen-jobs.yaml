@@ -1,0 +1,92 @@
+# BALLLLLLLS! asset generation jobs (AssetGen factory @ C:\Antigravity\ComfyUI)
+# Run: C:\Antigravity\ComfyUI\assetgen.cmd run .\assetgen-jobs.yaml --json
+project: ballllllls
+out_dir: C:/Muse/Ballllllls/assets/generated
+presets:
+  ball-bg:
+    extends: background
+    prompt_template: "{prompt}, vibrant neon arcade game art, deep purple outer space, glowing cyan and magenta nebula clouds, sparkling stars, glossy stylized illustration, rich atmospheric depth, no text"
+  ball-art:
+    extends: concept-art
+    prompt_template: "{prompt}, vibrant neon arcade game key art, glossy 3D-rendered style, chunky beveled cubes, glowing energy balls, deep purple space, cyan and gold glow, dramatic composition, no text"
+  ball-icon:
+    extends: icon
+    prompt_template: "{prompt}, glossy 3D-rendered mobile game icon, chunky beveled shapes, vibrant neon colors, deep purple and cyan glow, centered, no text"
+  ball-item:
+    extends: item
+    prompt_template: "{prompt}, glossy 3D-rendered game prop, chunky beveled forms, vibrant neon colors, studio lighting, no text"
+assets:
+  # --- images (flux2-klein-4b: fast) ---
+  - name: nebula-bg
+    prompt: "deep space nebula with swirling purple and cyan gas clouds, dense starfield, distant galaxy band, a large rim-lit planet limb in the lower left corner"
+    preset: ball-bg
+    model: flux2-klein-4b
+  - name: keyart
+    prompt: "a sci-fi turret at the bottom launching a fan of glowing orange energy balls that ricochet and shatter colorful explosive cubes and gems in space, dynamic action composition"
+    preset: ball-art
+    model: flux2-klein-4b
+  - name: app-icon
+    prompt: "bursting orange energy sphere with light rays and small colorful cubes flying outward"
+    preset: ball-icon
+    model: flux2-klein-4b
+  - name: orb-ball
+    prompt: "single glowing orange energy sphere ball with bright white-hot core and fiery glow"
+    preset: ball-item
+    model: flux2-klein-4b
+  - name: turret-item
+    prompt: "sci-fi turret cannon on a round hover base seen from a three-quarter top view, purple metal dome, long barrel, cyan glowing ring"
+    preset: ball-item
+    model: flux2-klein-4b
+  - name: explosion-burst
+    prompt: "cartoon explosion burst with orange and yellow flames, smoke puffs and flying debris chunks"
+    preset: ball-item
+    model: flux2-klein-4b
+  # --- logo (qwen: typography) ---
+  - name: game-logo
+    prompt: "BALLLLLLLS! arcade game logo, bold chunky bubble letters with glossy chrome and orange gradient fill, bursting energy balls and colorful cubes exploding around the text on a dark purple background"
+    preset: logo
+    model: qwen-image-2.1-turbo
+  # --- sfx (stable-audio-3) ---
+  - name: sfx-explosion
+    prompt: "powerful cartoon explosion burst, deep boom with crackle, arcade game sound effect"
+    preset: sfx
+    params:
+      duration: 3.0
+  - name: sfx-launch
+    prompt: "energy cannon firing a rapid burst of glowing projectiles, pew pew arcade weapon"
+    preset: sfx
+    params:
+      duration: 2.0
+  - name: sfx-portal
+    prompt: "magical portal whoosh, sparkling teleport zap shimmer"
+    preset: sfx
+    params:
+      duration: 2.5
+  - name: sfx-hit
+    prompt: "short solid block impact thunk, arcade brick hit"
+    preset: sfx
+    params:
+      duration: 1.5
+  - name: sfx-win
+    prompt: "triumphant arcade fanfare jingle, bright ascending synth arpeggio, victory celebration"
+    preset: sfx
+    params:
+      duration: 4.0
+  # --- music (ace-step turbo: fast) ---
+  - name: menu-music
+    prompt: "upbeat instrumental arcade synthwave loop, energetic electronic beats, playful chiptune arpeggios, heroic and fun, no vocals, seamless loopable game menu music"
+    preset: music
+    model: ace-step-1.5-turbo
+    params:
+      duration: 30.0
+  # --- video (wan2.2 GGUF) ---
+  - name: menu-loop
+    prompt: "glowing orange energy balls ricocheting between colorful neon cubes in deep purple space, cubes exploding into glowing particles, slow dramatic camera drift, vibrant arcade game style"
+    preset: video-clip
+    params:
+      length: 49
+  # --- 3d (hunyuan3d: fits 8GB) ---
+  - name: turret-3d
+    prompt: "sci-fi turret cannon on a round hover base, purple metal dome, long barrel with muzzle brake, cyan glowing ring around the base"
+    preset: model-3d
+    model: hunyuan3d-2.1

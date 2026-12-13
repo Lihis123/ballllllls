@@ -32,6 +32,7 @@ const AudioSys = {
       this.ctx = new AC();
       this.master = this.ctx.createGain(); this.master.gain.value = 0.5;
       this.master.connect(this.ctx.destination);
+      SampleBank.init();
     } catch {}
   },
   tone(freq, dur = 0.12, type = 'sine', vol = 0.3, slideTo = null, delay = 0) {
@@ -57,18 +58,70 @@ const AudioSys = {
   },
   hit(combo = 1) {
     const now = performance.now(); if (now - this.lastHit < 35) return; this.lastHit = now;
+    if (SampleBank.play('hit', 0.4, 0.9 + Math.min(combo, 12) * 0.04)) return;
     this.tone(320 + Math.min(combo, 12) * 45, 0.06, 'square', 0.10);
   },
   death(combo = 1) { this.tone(520 + Math.min(combo, 12) * 40, 0.12, 'triangle', 0.22, 980); },
-  explosion(big = false) { this.noise(big ? 0.7 : 0.4, big ? 0.7 : 0.45, big ? 500 : 900); this.tone(90, 0.35, 'sine', 0.5, 40); },
-  launchSnd() { this.noise(0.25, 0.25, 2400); this.tone(220, 0.3, 'sawtooth', 0.12, 660); },
-  portalSnd() { this.tone(880, 0.25, 'sine', 0.2, 1760); },
+  explosion(big = false) { if (SampleBank.play('explosion', big ? 0.9 : 0.7, big ? 0.82 : 1)) return; this.noise(big ? 0.7 : 0.4, big ? 0.7 : 0.45, big ? 500 : 900); this.tone(90, 0.35, 'sine', 0.5, 40); },
+  launchSnd() { if (SampleBank.play('launch', 0.65)) return; this.noise(0.25, 0.25, 2400); this.tone(220, 0.3, 'sawtooth', 0.12, 660); },
+  portalSnd() { if (SampleBank.play('portal', 0.55)) return; this.tone(880, 0.25, 'sine', 0.2, 1760); },
   splitSnd() { this.tone(660, 0.1, 'triangle', 0.18); this.tone(990, 0.12, 'triangle', 0.16, null, 0.05); },
   gateSnd() { this.tone(740, 0.09, 'sine', 0.14); },
   unlockSnd() { [660, 880, 1320].forEach((f, i) => this.tone(f, 0.16, 'triangle', 0.2, null, i * 0.07)); },
-  winSnd() { [523, 659, 784, 1046, 1318].forEach((f, i) => this.tone(f, 0.3, 'triangle', 0.25, null, i * 0.11)); },
+  winSnd() { if (SampleBank.play('win', 0.7)) return; [523, 659, 784, 1046, 1318].forEach((f, i) => this.tone(f, 0.3, 'triangle', 0.25, null, i * 0.11)); },
   failSnd() { [392, 330, 262, 196].forEach((f, i) => this.tone(f, 0.35, 'sawtooth', 0.14, null, i * 0.16)); },
   clang() { this.tone(180, 0.08, 'square', 0.12); },
+};
+
+// Generated audio samples (AssetGen factory) with synthesized fallbacks above.
+const SFX_URLS = {
+  explosion: 'assets/audio/explosion.mp3',
+  launch: 'assets/audio/launch.mp3',
+  portal: 'assets/audio/portal.mp3',
+  hit: 'assets/audio/hit.mp3',
+  win: 'assets/audio/win.mp3',
+};
+const SampleBank = {
+  buffers: {}, musicBuffer: null, musicSrc: null, initStarted: false,
+  async load(url) {
+    try {
+      const r = await fetch(url);
+      if (!r.ok) return null;
+      return await AudioSys.ctx.decodeAudioData(await r.arrayBuffer());
+    } catch { return null; }
+  },
+  async init() {
+    if (this.initStarted || !AudioSys.ctx) return;
+    this.initStarted = true;
+    for (const [k, u] of Object.entries(SFX_URLS)) this.buffers[k] = await this.load(u);
+    this.musicBuffer = await this.load('assets/audio/music.mp3');
+    if (settings.sound) this.startMusic();
+  },
+  play(key, vol = 0.5, rate = 1) {
+    if (!settings.sound || !AudioSys.ctx) return false;
+    const b = this.buffers[key];
+    if (!b) return false;
+    try {
+      const src = AudioSys.ctx.createBufferSource();
+      src.buffer = b; src.playbackRate.value = rate;
+      const g = AudioSys.ctx.createGain(); g.gain.value = vol;
+      src.connect(g).connect(AudioSys.master); src.start();
+      return true;
+    } catch { return false; }
+  },
+  startMusic() {
+    if (!this.musicBuffer || this.musicSrc || !settings.sound || !AudioSys.ctx) return;
+    try {
+      const src = AudioSys.ctx.createBufferSource();
+      src.buffer = this.musicBuffer; src.loop = true;
+      const g = AudioSys.ctx.createGain(); g.gain.value = 0.3;
+      src.connect(g).connect(AudioSys.master); src.start();
+      this.musicSrc = { src, g };
+    } catch {}
+  },
+  stopMusic() {
+    if (this.musicSrc) { try { this.musicSrc.src.stop(); } catch {} this.musicSrc = null; }
+  },
 };
 
 // ---------------- canvas / view ----------------
@@ -108,6 +161,10 @@ for (let id = 1; id <= 100; id++) {
 // Blender-rendered shooter turret (tools/blender_shooter.py), points up-screen.
 const shooterImg = new Image();
 shooterImg.src = 'assets/shooter.png';
+// AssetGen-generated sprites: fiery orb projectile + cartoon explosion flash.
+const orbImg = new Image(); orbImg.src = 'assets/orb-ball.png';
+const explosionImg = new Image(); explosionImg.src = 'assets/explosion.png';
+let flashes = []; // {x,y,life,maxLife,rot,size} explosion sprite flashes
 const SHOOTER_PIVOT = { x: 256, y: 268 };
 const SHOOTER_RES = 512;
 const stars = Array.from({ length: 110 }, () => ({
@@ -145,6 +202,8 @@ function processEvents(evs) {
         break;
       }
       case 'explode':
+        flashes.push({ x: e.x, y: e.y, life: 0.38, maxLife: 0.38, rot: Math.random() * Math.PI * 2, size: (e.r || 120) * 1.7 });
+        if (flashes.length > 24) flashes.splice(0, flashes.length - 24);
         ringFx(e.x, e.y, e.r, '#ffb52e', 0.5); ringFx(e.x, e.y, e.r * 0.6, '#ff6a3d', 0.4);
         burstFx(e.x, e.y, '#ff9a3d', 24, 420, 0.6, 5); burstFx(e.x, e.y, '#ffe29a', 12, 260, 0.45, 4);
         shake = Math.min(14, shake + 7); AudioSys.explosion(e.r > 180);
@@ -192,7 +251,7 @@ let levelStartAt = 0;
 function resetSim(level, announce = false) {
   sim = createSimulation(level, { seed: 1 });
   aimAngle = 0; resultShown = false; resultTimer = -1; paused = false;
-  particles = []; rings = []; floaters = []; zapLines = []; shake = 0;
+  particles = []; rings = []; floaters = []; zapLines = []; flashes = []; shake = 0;
   levelStartAt = performance.now();
   if (announce) {
     floatFx(FIELD_W / 2, 402, (level.name || '').toUpperCase(), '#ffffff', 30);
@@ -311,7 +370,8 @@ $('btn-restart').addEventListener('click', () => { hideScreens(); resetSim(curre
 $('btn-quit').addEventListener('click', gotoMenu);
 $('btn-sound').addEventListener('click', () => {
   settings.sound = !settings.sound; saveSettings(); refreshMenuProgress();
-  if (settings.sound) { AudioSys.ensure(); AudioSys.tone(880, 0.1, 'triangle', 0.2); }
+  if (settings.sound) { AudioSys.ensure(); SampleBank.startMusic(); AudioSys.tone(880, 0.1, 'triangle', 0.2); }
+  else SampleBank.stopMusic();
 });
 $('btn-speed').addEventListener('click', () => {
   settings.speedIdx = (settings.speedIdx + 1) % SPEEDS.length; saveSettings(); refreshMenuProgress();
@@ -777,14 +837,34 @@ function render(nowMs) {
     ctx.lineTo(mx, my); ctx.lineTo(z.x2, z.y2); ctx.stroke(); ctx.restore();
   }
 
-  // balls (glow + core) with trails handled by particles
+  // balls: AssetGen fireball sprite (slowly tumbling) with glow; gradient fallback
   for (const ball of sim.balls) {
     ctx.save();
     ctx.shadowColor = '#ffb52e'; ctx.shadowBlur = 16;
-    const g = ctx.createRadialGradient(ball.x - 3, ball.y - 3, 1, ball.x, ball.y, BALL_R + 2);
-    g.addColorStop(0, '#ffffff'); g.addColorStop(0.55, '#ffe29a'); g.addColorStop(1, '#ff9a3d');
-    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(ball.x, ball.y, BALL_R, 0, Math.PI * 2); ctx.fill();
+    if (orbImg.complete && orbImg.naturalWidth) {
+      const S = BALL_R * 3.4;
+      ctx.translate(ball.x, ball.y);
+      ctx.rotate(((ball.id * 137) % 360) * Math.PI / 180 + ball.life * 1.5);
+      ctx.drawImage(orbImg, -S / 2, -S / 2, S, S);
+    } else {
+      const g = ctx.createRadialGradient(ball.x - 3, ball.y - 3, 1, ball.x, ball.y, BALL_R + 2);
+      g.addColorStop(0, '#ffffff'); g.addColorStop(0.55, '#ffe29a'); g.addColorStop(1, '#ff9a3d');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(ball.x, ball.y, BALL_R, 0, Math.PI * 2); ctx.fill();
+    }
     ctx.restore();
+  }
+
+  // explosion sprite flashes (AssetGen cartoon burst)
+  if (explosionImg.complete && explosionImg.naturalWidth) {
+    for (const f of flashes) {
+      const k = 1 - f.life / f.maxLife;
+      ctx.save();
+      ctx.globalAlpha = (1 - k) * 0.95;
+      ctx.translate(f.x, f.y); ctx.rotate(f.rot);
+      const S = f.size * (0.55 + 0.75 * k);
+      ctx.drawImage(explosionImg, -S / 2, -S / 2, S, S);
+      ctx.restore();
+    }
   }
 
   // particles / rings / floaters
@@ -952,6 +1032,8 @@ function frame(nowMs) {
   rings = rings.filter(r => r.life > 0);
   for (const f of floaters) { f.y -= 42 * fdt; f.life -= fdt; }
   floaters = floaters.filter(f => f.life > 0);
+  for (const f of flashes) f.life -= fdt;
+  flashes = flashes.filter(f => f.life > 0);
   for (const z of zapLines) z.life -= fdt;
   zapLines = zapLines.filter(z => z.life > 0);
 
@@ -980,6 +1062,7 @@ window.BBB = {
   startLevel, launchSim, setAim, LEVELS, levelById,
   renderNow() { render(performance.now()); return true; },
   spritesReady() { return Object.values(blockSprites).filter(i => i.complete && i.naturalWidth).length; },
+  sampleBank() { return { loaded: Object.entries(SampleBank.buffers).filter(([, b]) => b).map(([k]) => k), music: !!SampleBank.musicBuffer, musicPlaying: !!SampleBank.musicSrc }; },
   stepSeconds(sec = 1) {
     const n = Math.round(sec * 60);
     for (let i = 0; i < n && sim && sim.phase !== 'done'; i++) stepSimulation(sim, 1 / 60);
