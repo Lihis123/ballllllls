@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#0b0620">
-<meta name="description" content="BALLLLLLLS! — aim carefully, fire ONE burst of bouncing balls, destroy every block. 100 block types, 35 levels, endless mode. iOS, Android & PC.">
+<meta name="description" content="BALLLLLLLS! — aim carefully, fire ONE burst of bouncing balls, destroy every block. 100 block types, 100 levels, endless mode. iOS, Android & PC.">
 <title>BALLLLLLLS! — One-Burst Block Breaker</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="assets/icon-512.png" type="image/png">
@@ -38,6 +38,20 @@
     <canvas id="game" aria-label="Game field. Drag to aim, then press LAUNCH."></canvas>
     <div id="aim-banner" class="hidden">DRAG TO AIM — ONE BURST ONLY!</div>
   </main>
+
+  <!-- Burst loadout (ball mix picker, aim phase only) -->
+  <div id="loadout" class="hidden">
+    <div class="loadout-head">
+      <span class="loadout-title">🎱 BURST LOADOUT</span>
+      <span id="loadout-budget" class="loadout-budget"></span>
+      <button id="btn-loadout-collapse" class="icon-btn small-btn" aria-label="Toggle loadout panel">▾</button>
+    </div>
+    <div id="loadout-body">
+      <div id="loadout-presets" class="loadout-presets"></div>
+      <div id="loadout-rows" class="loadout-rows"></div>
+      <div class="loadout-note">Each level's burst is a point budget (Standard = 1pt). Your mix is saved and auto-trims to fit smaller bursts. The aim guide follows the FIRST ball in the queue.</div>
+    </div>
+  </div>
 
   <!-- Aim / fire controls -->
   <footer id="controls" class="hidden">
@@ -87,6 +101,8 @@
       <div class="howto">
         <h3>The one rule</h3>
         <p>You get <b>exactly one burst</b> per level. Aim with a drag (or the slider / arrow keys), watch the dotted aim guide, then hit <b>LAUNCH BURST</b>. Balls bounce off walls and blocks at direct angles. Destroy <b>every destructible block</b> — if one survives when the balls drain, the level fails.</p>
+        <h3>Pick your balls</h3>
+        <p>Before firing, spend the burst budget in the <b>LOADOUT</b> panel: mix <b>Standard</b> balls with <b>Swarm</b> (tiny/fast), <b>Heavy</b> (3 damage), <b>Piercer</b> (through 3 blocks), <b>Explosive</b> tips, <b>Splitter</b> balls that birth extras, <b>Frost</b> chill (+2 damage taken) and <b>Ember</b> ignites. Costlier balls cost more points, so a burst of Heavies is a short, violent one. Nothing is mandatory — Standard-only is always legal, and points you don't spend are simply not fired.</p>
         <h3>Chain the chaos</h3>
         <p><b>Explosives</b> chain-detonate. <b>Splitters</b> birth extra balls when destroyed. <b>Gates</b> clone or empower passing balls. <b>Portals</b> teleport balls to their twin. <b>Mirrors &amp; deflectors</b> redirect shots. <b>Key Blocks</b> unlock Locked blocks. Elemental blocks burn, poison and zap. Expense of thinking beats expense of balls.</p>
         <h3>Controls</h3>

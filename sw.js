@@ -1,8 +1,8 @@
 // BALLLLLLLS! service worker — offline app shell cache (bump VERSION to update).
-const VERSION = 'ballllllls-v7';
+const VERSION = 'ballllllls-v8';
 const ASSETS = [
   '.', 'index.html', 'styles.css', 'manifest.webmanifest', 'icon.svg',
-  'src/main.js', 'src/engine.js', 'src/blocks.js', 'src/levels.js',
+  'src/main.js', 'src/engine.js', 'src/blocks.js', 'src/levels.js', 'src/balls.js',
   'assets/bg-nebula.png', 'assets/icon-512.png',
 ];
 self.addEventListener('install', e => {

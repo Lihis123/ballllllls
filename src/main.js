@@ -6,6 +6,7 @@ import {
   createSimulation, launch, stepSimulation, previewTrajectory, remainingDestructible,
   FIELD_W, FIELD_H, CELL, GRID_TOP, BALL_R, SHOOTER, clamp, MAX_AIM_DEG,
 } from './engine.js';
+import { BALL_TYPES, BALL_MAP, sanitizeAllocation, allocationCost, fillStandard, presetAllocation, PRESETS } from './balls.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('game'), ctx = canvas.getContext('2d');
@@ -16,7 +17,9 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
 };
 const progress = Object.assign({ unlocked: 1, stars: {}, scores: {} }, store.get('bbb_progress', {}));
-const settings = Object.assign({ sound: true, speedIdx: 0 }, store.get('bbb_settings', {}));
+const settings = Object.assign({ sound: true, speedIdx: 0, loadout: null }, store.get('bbb_settings', {}));
+// Player's saved ball mix (allocation counts). Empty = all-Standard burst.
+let uiAllocation = sanitizeAllocation(settings.loadout);
 const SPEEDS = [1, 2, 4];
 function saveProgress() { store.set('bbb_progress', progress); }
 function saveSettings() { store.set('bbb_settings', settings); }
@@ -213,8 +216,10 @@ function processEvents(evs) {
         ringFx(e.x, e.y, 52, '#8affc1', 0.35); burstFx(e.x, e.y, '#8affc1', 8, 200, 0.4, 3.5); AudioSys.splitSnd(); break;
       case 'spawn':
         recoil = 5;
-        if (Math.random() < 0.6) burstFx(e.x, e.y, '#ffb52e', 2, 120, 0.22, 2.6); // muzzle flash
+        if (Math.random() < 0.6) burstFx(e.x, e.y, (BALL_MAP[e.typeId] || BALL_MAP.standard).color, 2, 120, 0.22, 2.6); // muzzle flash
         break;
+      case 'ballExplode':
+        floatFx(e.x, e.y - 26, 'BOOM', '#ff8ab0', 18); break;
       case 'ballFade': burstFx(e.x, e.y, '#9fb4d8', 7, 90, 0.4, 3); break; // capped-out ball poofs out
       case 'unstick': burstFx(e.x, e.y, '#5ce1ff', 5, 150, 0.3, 2.8); break; // anti-trap tilt sparkle
       case 'portal':
@@ -249,15 +254,16 @@ let screen = 'menu'; // 'menu' | 'game'
 
 let levelStartAt = 0;
 function resetSim(level, announce = false) {
-  sim = createSimulation(level, { seed: 1 });
+  sim = createSimulation(level, { seed: 1, allocation: uiAllocation });
   aimAngle = 0; resultShown = false; resultTimer = -1; paused = false;
   particles = []; rings = []; floaters = []; zapLines = []; flashes = []; shake = 0;
   levelStartAt = performance.now();
   if (announce) {
     floatFx(FIELD_W / 2, 402, (level.name || '').toUpperCase(), '#ffffff', 30);
-    floatFx(FIELD_W / 2, 442, `ONE BURST · ${level.burst} BALLS`, '#5ce1ff', 17);
+    floatFx(FIELD_W / 2, 442, `ONE BURST · ${sim.pending} BALLS · ${sim.burstCost}/${sim.burstBudget} PTS`, '#5ce1ff', 17);
   }
   syncAimUI();
+  refreshLoadoutUI();
 }
 function startLevel(level, m = 'campaign') {
   currentLevel = level; mode = m;
@@ -272,6 +278,7 @@ function startLevel(level, m = 'campaign') {
 function showGameUI(on) {
   $('hud').classList.toggle('hidden', !on);
   $('controls').classList.toggle('hidden', !on);
+  $('loadout').classList.toggle('hidden', !on);
   if (!on) $('aim-banner').classList.add('hidden');
 }
 function hideScreens() {
@@ -291,6 +298,76 @@ function setAim(deg) {
   $('aim-readout').textContent = `${Math.round(aimAngle)}°`;
 }
 function syncAimUI() { setAim(aimAngle); }
+
+// ---------------- burst loadout (ball mix picker) ----------------
+let loadoutBuilt = false;
+function currentBudget() { return sim ? sim.burstBudget : (currentLevel ? currentLevel.burst : 0); }
+function effectiveAllocation() {
+  const clean = sanitizeAllocation(uiAllocation);
+  return allocationCost(clean) > 0 ? clean : { standard: currentBudget() };
+}
+function applyAllocation(alloc) {
+  if (!currentLevel || (sim && sim.phase === 'firing')) return;
+  uiAllocation = sanitizeAllocation(alloc);
+  settings.loadout = uiAllocation; saveSettings();
+  const a = aimAngle;
+  resetSim(currentLevel);
+  setAim(a);
+}
+function adjustBall(id, dir) {
+  if (!sim || sim.phase !== 'aim') return;
+  const def = BALL_MAP[id];
+  const alloc = effectiveAllocation();
+  if (dir > 0 && allocationCost(alloc) + def.cost > currentBudget()) return;
+  alloc[id] = Math.max(0, (alloc[id] || 0) + dir);
+  if (!alloc[id]) delete alloc[id];
+  applyAllocation(alloc);
+}
+function refreshLoadoutUI() {
+  if (!loadoutBuilt || !sim) return;
+  const counts = sim.loadout.counts;
+  const canSpend = allocationCost(effectiveAllocation());
+  $('loadout-rows').innerHTML = BALL_TYPES.map(def => {
+    const n = counts[def.id] || 0;
+    const canPlus = sim.phase === 'aim' && canSpend + def.cost <= sim.burstBudget;
+    return `<div class="ball-row">`
+      + `<span class="ball-dot" style="background:${def.color};color:${def.color}"></span>`
+      + `<div class="ball-meta"><div class="ball-name">${def.name} <span class="ball-cost">×${def.cost}pt</span></div>`
+      + `<div class="ball-desc">${def.desc}</div></div>`
+      + `<div class="stepper"><button class="step-btn" data-ball="${def.id}" data-dir="-1" ${n <= 0 ? 'disabled' : ''} aria-label="Fewer ${def.name}">−</button>`
+      + `<span class="ball-count">${n}</span>`
+      + `<button class="step-btn" data-ball="${def.id}" data-dir="1" ${canPlus ? '' : 'disabled'} aria-label="More ${def.name}">+</button></div></div>`;
+  }).join('');
+}
+function buildLoadoutUI() {
+  if (loadoutBuilt) return;
+  const presets = $('loadout-presets');
+  for (const p of PRESETS) {
+    const btn = document.createElement('button');
+    btn.className = 'preset-btn'; btn.textContent = p.label;
+    btn.addEventListener('click', () => { AudioSys.ensure(); applyAllocation(presetAllocation(p.id, currentBudget())); });
+    presets.appendChild(btn);
+  }
+  const fill = document.createElement('button');
+  fill.className = 'preset-btn'; fill.textContent = 'Fill Standard';
+  fill.addEventListener('click', () => { AudioSys.ensure(); applyAllocation(fillStandard(effectiveAllocation(), currentBudget())); });
+  presets.appendChild(fill);
+  $('loadout-rows').addEventListener('click', e => {
+    const b = e.target.closest('[data-ball]');
+    if (b) { AudioSys.ensure(); adjustBall(b.dataset.ball, +b.dataset.dir); }
+  });
+  $('btn-loadout-collapse').addEventListener('click', e => {
+    const body = $('loadout-body');
+    body.classList.toggle('hidden');
+    e.currentTarget.textContent = body.classList.contains('hidden') ? '▸' : '▾';
+  });
+  // Collapsed by default so the field keeps its full height; the header
+  // (budget summary + toggle) stays visible during the aim phase.
+  $('loadout-body').classList.add('hidden');
+  $('btn-loadout-collapse').textContent = '▸';
+  loadoutBuilt = true;
+  refreshLoadoutUI();
+}
 let dragging = false;
 canvas.addEventListener('pointerdown', e => {
   AudioSys.ensure();
@@ -337,8 +414,8 @@ window.addEventListener('keydown', e => {
 function refreshMenuProgress() {
   const cleared = Object.keys(progress.stars).length;
   $('menu-progress').textContent = cleared
-    ? `Progress: ${cleared}/35 levels cleared · Next up: Level ${Math.min(progress.unlocked, 35)}`
-    : '35 levels · 100 block types · 1 burst each';
+    ? `Progress: ${cleared}/${LEVELS.length} levels cleared · Next up: Level ${Math.min(progress.unlocked, LEVELS.length)}`
+    : `${LEVELS.length} levels · 100 block types · 1 burst each`;
   $('btn-sound').textContent = settings.sound ? '♪' : '✕';
   $('btn-sound').classList.toggle('off', !settings.sound);
   $('btn-speed').textContent = `${SPEEDS[settings.speedIdx]}×`;
@@ -346,12 +423,12 @@ function refreshMenuProgress() {
 function gotoMenu() {
   screen = 'menu'; paused = false;
   showGameUI(false); openScreen('screen-menu');
-  resetSim(LEVELS[Math.min(progress.unlocked - 1, 34)] || LEVELS[0]);
+  resetSim(LEVELS[Math.min(progress.unlocked - 1, LEVELS.length - 1)] || LEVELS[0]);
   refreshMenuProgress();
 }
 $('btn-play').addEventListener('click', () => {
   AudioSys.ensure();
-  const lvl = levelById(Math.min(progress.unlocked, 35)) || LEVELS[0];
+  const lvl = levelById(Math.min(progress.unlocked, LEVELS.length)) || LEVELS[0];
   startLevel(lvl);
 });
 $('btn-levels').addEventListener('click', () => { buildLevelGrid(); openScreen('screen-levels'); });
@@ -389,7 +466,7 @@ $('btn-next').addEventListener('click', () => {
   hideScreens();
   if (endlessNextAction) { const f = endlessNextAction; endlessNextAction = null; f(); return; }
   if (mode === 'endless') return; // safety: endless always sets endlessNextAction
-  const next = levelById(Math.min(currentLevel.id + 1, 35));
+  const next = levelById(Math.min(currentLevel.id + 1, LEVELS.length));
   if (next) startLevel(next);
 });
 $('btn-result-retry').addEventListener('click', () => { hideScreens(); resetSim(currentLevel, true); });
@@ -428,15 +505,15 @@ function showResult() {
     const stars = computeStars();
     progress.stars[currentLevel.id] = Math.max(progress.stars[currentLevel.id] || 0, stars);
     progress.scores[currentLevel.id] = Math.max(progress.scores[currentLevel.id] || 0, sim.score);
-    progress.unlocked = Math.max(progress.unlocked, Math.min(35, currentLevel.id + 1));
+    progress.unlocked = Math.max(progress.unlocked, Math.min(LEVELS.length, currentLevel.id + 1));
     saveProgress();
-    title.textContent = currentLevel.id === 35 ? 'YOU BEAT THE GAME!' : 'LEVEL CLEAR!';
+    title.textContent = currentLevel.id === LEVELS.length ? 'YOU BEAT THE GAME!' : 'LEVEL CLEAR!';
     starsEl.innerHTML = [1, 2, 3].map(i => i <= stars ? '★' : '<span class="dim-star">★</span>').join('');
     $('result-text').textContent = stars === 3
       ? 'Flawless burst — balls to spare. Beautifully aimed.'
       : 'Every block destroyed in a single burst. The pattern held.';
-    $('btn-next').textContent = currentLevel.id >= 35 ? 'PLAY AGAIN' : 'NEXT LEVEL ›';
-    $('btn-next').classList.toggle('hidden', currentLevel.id >= 35);
+    $('btn-next').textContent = currentLevel.id >= LEVELS.length ? 'PLAY AGAIN' : 'NEXT LEVEL ›';
+    $('btn-next').classList.toggle('hidden', currentLevel.id >= LEVELS.length);
     AudioSys.winSnd();
     // confetti
     burstFx(FIELD_W / 2, 300, '#ffd23f', 40, 380, 1.0, 5);
@@ -758,7 +835,7 @@ function render(nowMs) {
   // aim preview (damage-accurate first-ball path + first-hit intel)
   if (sim.phase === 'aim' && screen === 'game' && !paused) {
     const info = {};
-    const pts = previewTrajectory(sim.blocks, aimAngle, 7, info);
+    const pts = previewTrajectory(sim.blocks, aimAngle, 7, info, { ballType: sim.spawnQueue && sim.spawnQueue[0] });
     if (pts.length > 1) {
       ctx.save();
       ctx.setLineDash([12, 10]); ctx.lineDashOffset = -t * 60;
@@ -840,19 +917,33 @@ function render(nowMs) {
     ctx.lineTo(mx, my); ctx.lineTo(z.x2, z.y2); ctx.stroke(); ctx.restore();
   }
 
-  // balls: AssetGen fireball sprite (slowly tumbling) with glow; gradient fallback
+  // balls: AssetGen fireball sprite (slowly tumbling) with glow; gradient fallback.
+  // Non-Standard types carry their type colour as glow + ring so a mixed
+  // burst reads at a glance (and radius comes from the ball itself).
   for (const ball of sim.balls) {
+    const bt = BALL_MAP[ball.typeId] || BALL_MAP.standard;
+    const R = ball.r || BALL_R;
     ctx.save();
-    ctx.shadowColor = '#ffb52e'; ctx.shadowBlur = 16;
+    ctx.shadowColor = bt.color; ctx.shadowBlur = 16;
     if (orbImg.complete && orbImg.naturalWidth) {
-      const S = BALL_R * 3.4;
+      const S = R * 3.4;
       ctx.translate(ball.x, ball.y);
       ctx.rotate(((ball.id * 137) % 360) * Math.PI / 180 + ball.life * 1.5);
       ctx.drawImage(orbImg, -S / 2, -S / 2, S, S);
+      ctx.rotate(-(((ball.id * 137) % 360) * Math.PI / 180 + ball.life * 1.5));
+      ctx.translate(-ball.x, -ball.y);
     } else {
-      const g = ctx.createRadialGradient(ball.x - 3, ball.y - 3, 1, ball.x, ball.y, BALL_R + 2);
-      g.addColorStop(0, '#ffffff'); g.addColorStop(0.55, '#ffe29a'); g.addColorStop(1, '#ff9a3d');
-      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(ball.x, ball.y, BALL_R, 0, Math.PI * 2); ctx.fill();
+      const g = ctx.createRadialGradient(ball.x - 3, ball.y - 3, 1, ball.x, ball.y, R + 2);
+      g.addColorStop(0, '#ffffff'); g.addColorStop(0.55, bt.color); g.addColorStop(1, '#241058');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(ball.x, ball.y, R, 0, Math.PI * 2); ctx.fill();
+    }
+    if (ball.typeId && ball.typeId !== 'standard') {
+      ctx.beginPath(); ctx.arc(ball.x, ball.y, R + 2.5, 0, Math.PI * 2);
+      ctx.strokeStyle = bt.color; ctx.lineWidth = 2.5; ctx.stroke();
+      if (ball.explodeOnHit && !ball.explosionUsed) { // armed explosive pulses
+        ctx.beginPath(); ctx.arc(ball.x, ball.y, R + 6 + Math.sin(t * 9 + ball.id) * 2, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(255,56,96,0.65)'; ctx.lineWidth = 1.6; ctx.stroke();
+      }
     }
     ctx.restore();
   }
@@ -917,8 +1008,9 @@ function drawShooter(t) {
     for (let i = 0; i < q; i++) {
       const a = Math.PI * (0.15 + 0.7 * (i / Math.max(1, q - 1 || 1)));
       const bx = Math.cos(a) * 88, by = 26 - Math.sin(a) * 32;
+      const bt = BALL_MAP[sim.spawnQueue && sim.spawnQueue[i]] || BALL_MAP.standard;
       const g = ctx.createRadialGradient(bx - 2.5, by - 2.5, 1, bx, by, 8);
-      g.addColorStop(0, '#ffffff'); g.addColorStop(0.55, '#ffe29a'); g.addColorStop(1, '#ff9a3d');
+      g.addColorStop(0, '#ffffff'); g.addColorStop(0.55, bt.color); g.addColorStop(1, '#241058');
       ctx.fillStyle = g; ctx.beginPath(); ctx.arc(bx, by, 7.5, 0, Math.PI * 2); ctx.fill();
     }
   }
@@ -956,6 +1048,8 @@ function updateHUD() {
   } else comboEl.classList.add('hidden');
   $('aim-banner').classList.toggle('hidden', !(screen === 'game' && sim.phase === 'aim' && !paused));
   if (sim.phase === 'aim') $('btn-launch').disabled = false;
+  $('loadout').classList.toggle('locked', sim.phase !== 'aim');
+  setText('loadout-budget', `${sim.burstCost} / ${sim.burstBudget} PTS · ${sim.pending} BALLS QUEUED`);
 }
 
 // ---------------- encyclopedia ----------------
@@ -1014,7 +1108,7 @@ function frame(nowMs) {
       }
       // ball trails
       for (const b of sim.balls) {
-        if (Math.random() < 0.7) particles.push({ x: b.x, y: b.y, vx: -b.vx * 0.05, vy: -b.vy * 0.05, life: 0.28, maxLife: 0.28, color: '#ffcf7a', size: 3.2 });
+        if (Math.random() < 0.7) particles.push({ x: b.x, y: b.y, vx: -b.vx * 0.05, vy: -b.vy * 0.05, life: 0.28, maxLife: 0.28, color: (BALL_MAP[b.typeId] || BALL_MAP.standard).color, size: 3.2 });
       }
     }
     if (sim.phase === 'done' && !resultShown && resultTimer < 0) resultTimer = 0.75;
@@ -1052,7 +1146,8 @@ function frame(nowMs) {
 
 // ---------------- boot ----------------
 resize();
-resetSim(LEVELS[Math.min(progress.unlocked - 1, 34)] || LEVELS[0]);
+buildLoadoutUI();
+resetSim(LEVELS[Math.min(progress.unlocked - 1, LEVELS.length - 1)] || LEVELS[0]);
 currentLevel = sim.level;
 refreshMenuProgress();
 requestAnimationFrame(frame);
@@ -1063,6 +1158,8 @@ window.BBB = {
   get sim() { return sim; },
   get level() { return currentLevel; },
   startLevel, launchSim, setAim, LEVELS, levelById,
+  setLoadout(alloc) { applyAllocation(alloc); return sim ? { pending: sim.pending, cost: sim.burstCost, budget: sim.burstBudget, counts: sim.loadout.counts } : null; },
+  getLoadout() { return { allocation: { ...uiAllocation }, counts: sim ? sim.loadout.counts : null }; },
   renderNow() { render(performance.now()); return true; },
   spritesReady() { return Object.values(blockSprites).filter(i => i.complete && i.naturalWidth).length; },
   sampleBank() { return { loaded: Object.entries(SampleBank.buffers).filter(([, b]) => b).map(([k]) => k), music: !!SampleBank.musicBuffer, musicPlaying: !!SampleBank.musicSrc }; },

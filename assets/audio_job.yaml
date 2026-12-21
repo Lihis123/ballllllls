@@ -1,0 +1,24 @@
+# BALLLLLLLS! music v2 candidates — polished replacements for the 30s
+# ace-step-turbo draft (assets/audio/music.mp3, which has ~6s trailing silence).
+# Model: ace-music-flash (wide stereo, final-quality) instead of turbo draft.
+# Run: C:\Antigravity\ComfyUI\assetgen.cmd run .\assets\audio_job.yaml --json
+project: ballllllls-music-v2
+out_dir: ./generated
+assets:
+  - name: neon-loop-a
+    preset: music
+    model: ace-music-flash
+    prompt: "polished instrumental neon arcade synthwave game loop, steady 118 BPM four-on-the-floor electronic drums, warm analog synth bass, bright chiptune arpeggios, sparkling plucked synth lead like ricocheting energy balls, lush wide stereo pads, deep purple cosmic space mood, energetic and heroic but not frantic, pristine modern wide stereo mix, seamless loopable, no vocals, no singing, no lyrics"
+    params:
+      duration: 45.0
+      lyrics: |
+        [Instrumental]
+
+  - name: neon-loop-b
+    preset: music
+    model: ace-music-flash
+    prompt: "playful instrumental retro-future arcade funk game loop, bouncy 112 BPM groove, chunky synth bass, crisp electronic percussion, cheerful square-wave melody, glockenspiel sparkles and popcorn synth stabs, wide stereo cosmic bounce, lighthearted and catchy, pristine modern mix, seamless loopable, no vocals, no singing, no lyrics"
+    params:
+      duration: 45.0
+      lyrics: |
+        [Instrumental]

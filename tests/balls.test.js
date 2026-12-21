@@ -1,0 +1,357 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  BALL_TYPES, BALL_MAP, ballTypeById, sanitizeAllocation, allocationCost,
+  fillStandard, expandLoadout, PRESETS, presetAllocation,
+} from '../src/balls.js';
+import {
+  createSimulation, launch, stepSimulation, simulate, damageBlock,
+  previewTrajectory, BALL_SPEED, BALL_R,
+} from '../src/engine.js';
+import { LEVELS } from '../src/levels.js';
+
+const lvl = (rows, burst = 5) => ({ id: 999, name: 'test', burst, solutionAngle: 0, rows: rows.map(r => r.split(' ')) });
+const block = (sim, gid) => sim.blocks.find(b => b.gid === gid && b.alive);
+function stepN(sim, dt, n) { for (let i = 0; i < n; i++) stepSimulation(sim, dt); }
+
+// Spawn the real first ball of a loadout, stop the queue, return the ball.
+function firstBall(sim) {
+  launch(sim, 0);
+  stepSimulation(sim, 1 / 60);
+  const b = sim.balls[0];
+  assert.ok(b, 'first ball spawned');
+  sim.pending = 0;
+  return b;
+}
+function fireAt(ball, target, fromBelow = 34) {
+  const sp = Math.hypot(ball.vx, ball.vy) || BALL_SPEED;
+  ball.x = target.cx; ball.y = target.y + target.h + fromBelow;
+  ball.vx = 0; ball.vy = -sp;
+}
+
+// ---------- catalogue ----------
+
+test('ball catalogue: unique ids, sane stats, standard matches legacy constants', () => {
+  assert.equal(new Set(BALL_TYPES.map(t => t.id)).size, BALL_TYPES.length);
+  const std = BALL_MAP.standard;
+  assert.equal(std.cost, 1);
+  assert.equal(std.radius, BALL_R);
+  assert.equal(std.speedFactor, 1);
+  assert.equal(std.dmgBonus, 0);
+  assert.equal(std.life, 12);
+  for (const t of BALL_TYPES) {
+    assert.ok(Number.isInteger(t.cost) && t.cost >= 1, `${t.id} cost`);
+    assert.ok(t.radius >= 4 && t.radius <= 16, `${t.id} radius`);
+    assert.ok(t.speedFactor >= 0.5 && t.speedFactor <= 1.6, `${t.id} speed`);
+    assert.ok(t.life > 0 && /^#[0-9a-f]{6}$/i.test(t.color), `${t.id} life/color`);
+    assert.ok(t.desc.length > 10, `${t.id} desc`);
+    assert.equal(ballTypeById(t.id), t);
+  }
+  assert.equal(ballTypeById('nope'), std, 'unknown id falls back to standard');
+});
+
+// ---------- loadout expansion ----------
+
+test('expandLoadout: default/null and empty allocation are the classic all-standard burst', () => {
+  for (const loadout of [null, undefined, {}, { standard: 0 }]) {
+    const e = expandLoadout(16, loadout);
+    assert.equal(e.queue.length, 16);
+    assert.ok(e.queue.every(id => id === 'standard'));
+    assert.equal(e.cost, 16); assert.equal(e.remaining, 0);
+  }
+  assert.deepEqual(expandLoadout(0, null).queue, []);
+});
+
+test('expandLoadout: string loadout fills the budget with that type, topped up standard', () => {
+  const e = expandLoadout(10, 'heavy');
+  assert.deepEqual(e.counts, { heavy: 3, standard: 1 });
+  assert.equal(e.cost, 10);
+  const p = expandLoadout(9, 'piercer');
+  assert.deepEqual(p.counts, { piercer: 4, standard: 1 });
+  assert.equal(p.cost, 9);
+});
+
+test('expandLoadout: array queue keeps order, skips entries that no longer fit', () => {
+  const e = expandLoadout(5, ['heavy', 'heavy', 'standard', 'standard']);
+  assert.deepEqual(e.queue, ['heavy', 'standard', 'standard']);
+  assert.equal(e.cost, 5);
+});
+
+test('expandLoadout: allocation interleaves round-robin in catalogue order', () => {
+  const e = expandLoadout(100, { heavy: 2, standard: 3 });
+  assert.deepEqual(e.queue, ['standard', 'heavy', 'standard', 'heavy', 'standard']);
+  assert.equal(e.cost, 9);
+});
+
+test('expandLoadout: overspent allocation trims to budget (first rounds win)', () => {
+  const e = expandLoadout(5, { standard: 10, heavy: 10 });
+  assert.deepEqual(e.queue, ['standard', 'heavy', 'standard']);
+  assert.equal(e.cost, 5); assert.equal(e.remaining, 0);
+  // Under-spending is allowed (player choice) and stays under-spent.
+  const u = expandLoadout(16, { heavy: 1 });
+  assert.deepEqual(u.queue, ['heavy']); assert.equal(u.remaining, 13);
+});
+
+test('sanitize/fillStandard: junk counts dropped, fill spends remaining budget', () => {
+  assert.deepEqual(sanitizeAllocation({ bogus: 9, heavy: -1, frost: 2.9, swarm: 'x' }), { frost: 2 });
+  assert.equal(allocationCost({ heavy: 2, standard: 3 }), 9);
+  assert.deepEqual(fillStandard({ heavy: 1 }, 10), { heavy: 1, standard: 7 });
+  // fillStandard only tops up; trimming an overspent allocation is
+  // expandLoadout's job (presets floor-divide so they never overspend).
+  assert.equal(allocationCost(fillStandard({ explosive: 9 }, 10)), 27);
+  assert.equal(expandLoadout(10, { explosive: 9 }).cost, 9);
+});
+
+test('every preset spends the full budget at any sane budget size', () => {
+  for (const p of PRESETS) {
+    for (const b of [1, 2, 5, 16, 80]) {
+      const e = expandLoadout(b, presetAllocation(p.id, b));
+      assert.equal(e.cost, b, `${p.id} @${b}`);
+      assert.equal(e.remaining, 0, `${p.id} @${b}`);
+    }
+  }
+  assert.deepEqual(expandLoadout(12, presetAllocation('standard', 12)).counts, { standard: 12 });
+  assert.equal(presetAllocation('bogus', 6).standard, 6, 'unknown preset = standard');
+});
+
+// ---------- engine integration ----------
+
+test('default burst is byte-identical to explicit standard allocation (regression)', () => {
+  const l = LEVELS[0];
+  const a = simulate(l, l.solutionAngle, { seed: 7, maxTime: 40 });
+  const b = simulate(l, l.solutionAngle, { seed: 7, maxTime: 40, allocation: { standard: l.burst } });
+  const c = simulate(l, l.solutionAngle, { seed: 7, maxTime: 40, loadout: 'standard' });
+  for (const s of [b, c]) {
+    assert.equal(s.result, a.result);
+    assert.equal(s.score, a.score);
+    assert.equal(s.destroyedCount, a.destroyedCount);
+    assert.deepEqual(s.events, a.events);
+  }
+  assert.ok(a.spawnQueue.every(id => id === 'standard') || a.pending === 0);
+});
+
+test('pending is a live view of the spawn queue (set += and = keep working)', () => {
+  const sim = createSimulation(lvl(['. . . . 1 . . . .'], 5), { seed: 1 });
+  assert.equal(sim.pending, 5);
+  sim.pending = 2;
+  assert.equal(sim.spawnQueue.length, 2);
+  sim.pending += 3;
+  assert.equal(sim.pending, 5);
+  assert.ok(sim.spawnQueue.slice(2).every(id => id === 'standard'), 'grown entries are standard');
+  sim.pending = 0;
+  assert.equal(sim.spawnQueue.length, 0);
+});
+
+test('engine enforces the point budget and under-spending stays under-spent', () => {
+  const sim = createSimulation(lvl(['. . . . 1 . . . .'], 8), { seed: 1, allocation: { heavy: 10 } });
+  assert.equal(sim.burstBudget, 8);
+  assert.equal(sim.burstCost, 6);
+  assert.deepEqual(sim.spawnQueue, ['heavy', 'heavy']);
+  const sim2 = createSimulation(lvl(['. . . . 1 . . . .'], 16), { seed: 1, allocation: { heavy: 1 } });
+  assert.equal(sim2.pending, 1);
+  assert.equal(sim2.loadout.remaining, 13);
+});
+
+test('mixed loadout: first queued type is the first ball out', () => {
+  const sim = createSimulation(lvl(['. . . . 1 . . . .'], 10), { seed: 1, allocation: { piercer: 2, standard: 2 } });
+  assert.equal(sim.spawnQueue[0], 'standard'); // round-robin in catalogue order
+  const b = firstBall(sim);
+  assert.equal(b.typeId, 'standard');
+  const sim2 = createSimulation(lvl(['. . . . 1 . . . .'], 4), { seed: 1, loadout: 'piercer' });
+  assert.equal(firstBall(sim2).typeId, 'piercer');
+});
+
+test('heavy: 3 damage in one hit kills a 3HP brick; big slow body', () => {
+  const sim = createSimulation(lvl(['. . . . . . . . .', '. . . . 4 . . . .'], 3), { seed: 1, allocation: { heavy: 1 } });
+  const brick = block(sim, 4);
+  const ball = firstBall(sim);
+  assert.equal(ball.typeId, 'heavy');
+  assert.equal(ball.r, 13); assert.equal(ball.dmgBonus, 2);
+  assert.ok(Math.abs(Math.hypot(ball.vx, ball.vy) - BALL_SPEED * 0.85) < 1, 'heavy speed');
+  fireAt(ball, brick);
+  stepN(sim, 1 / 240, 60);
+  assert.equal(brick.alive, false, 'brick died to a single heavy hit');
+});
+
+test('swarm: small fast ball keeps its speed through flight', () => {
+  const sim = createSimulation(lvl(['. . . . 1 . . . .'], 2), { seed: 1, loadout: 'swarm' });
+  const ball = firstBall(sim);
+  assert.equal(ball.r, 6);
+  assert.equal(ball.speedFactor, 1.25);
+  assert.ok(Math.abs(Math.hypot(ball.vx, ball.vy) - BALL_SPEED * 1.25) < 1);
+  stepN(sim, 1 / 240, 120);
+  assert.ok(!ball.dead);
+  assert.ok(Math.abs(Math.hypot(ball.vx, ball.vy) - BALL_SPEED * 1.25) < 1, 'speed preserved');
+});
+
+test('piercer: phases through 3 blocks damaging each, bounces off the 4th', () => {
+  const sim = createSimulation(lvl([
+    '. . . . 4 . . . .',
+    '. . . . 4 . . . .',
+    '. . . . 4 . . . .',
+    '. . . . 4 . . . .',
+  ], 2), { seed: 1, allocation: { piercer: 1 } });
+  const bricks = sim.blocks.filter(b => b.alive);
+  const ball = firstBall(sim);
+  assert.equal(ball.pierceLimit, 3);
+  const bottom = bricks[bricks.length - 1];
+  fireAt(ball, bottom, 26);
+  let bouncedOffFourth = false;
+  for (let i = 0; i < 600 && !bouncedOffFourth; i++) {
+    stepSimulation(sim, 1 / 240);
+    if (ball.bounces >= 1 && ball.vy > 0) bouncedOffFourth = true;
+  }
+  assert.ok(bouncedOffFourth, 'piercer eventually bounces (4th block)');
+  assert.equal(ball.pierced.size, 3);
+  // Bottom three bricks each took exactly their pierce hit; top brick took its bounce hit.
+  for (const b of bricks) assert.equal(b.hp, 2, `brick row${b.row} hp`);
+});
+
+test('explosive: first hit detonates neighbours exactly once per ball', () => {
+  const sim = createSimulation(lvl([
+    '. . . . . . 1 1 1',
+    '. . 1 1 1 . . . .',
+  ], 3), { seed: 1, allocation: { explosive: 1 } });
+  const ball = firstBall(sim);
+  const target = sim.blocks.find(b => b.row === 1 && b.col === 3);
+  fireAt(ball, target);
+  stepN(sim, 1 / 240, 40);
+  assert.equal(ball.explosionUsed, true);
+  assert.ok(sim.events.some(e => e.kind === 'ballExplode'));
+  assert.equal(sim.events.filter(e => e.kind === 'explode').length, 1);
+  for (const b of sim.blocks.filter(b => b.row === 1)) assert.equal(b.alive, false, `row1 col${b.col} cleared`);
+  // Second hit elsewhere: direct damage only, no second detonation.
+  const far = sim.blocks.find(b => b.row === 0 && b.col === 7);
+  fireAt(ball, far);
+  stepN(sim, 1 / 240, 60);
+  assert.equal(far.alive, false, 'direct hit still lands');
+  assert.equal(sim.events.filter(e => e.kind === 'explode').length, 1, 'no second boom');
+  assert.ok(sim.blocks.find(b => b.row === 0 && b.col === 6).alive, 'neighbour spared');
+  assert.ok(sim.blocks.find(b => b.row === 0 && b.col === 8).alive, 'neighbour spared');
+});
+
+test('splitter: first hit births 2 standard children, never re-splits', () => {
+  const sim = createSimulation(lvl([
+    '. . . . . . . . .',
+    '. . . . 4 . . . .',
+    '. . . . . . . . .',
+    '. . . . 4 . . . .',
+  ], 2), { seed: 1, allocation: { splitter: 1 } });
+  const ball = firstBall(sim);
+  const top = sim.blocks[0], lower = sim.blocks[1];
+  const before = sim.totalSpawned;
+  fireAt(ball, top);
+  stepN(sim, 1 / 240, 40);
+  assert.equal(ball.splitUsed, true);
+  assert.equal(sim.totalSpawned, before + 2, 'two children spawned');
+  const kids = sim.balls.filter(b => b.id !== ball.id);
+  assert.ok(kids.length >= 1 && kids.every(k => k.typeId === 'standard' && k.r === BALL_R), 'children are standard');
+  const settled = sim.totalSpawned;
+  fireAt(ball, lower);
+  stepN(sim, 1 / 240, 60);
+  assert.equal(sim.totalSpawned, settled, 'no re-split on later hits');
+});
+
+test('frost: chill makes the next hit deal +2', () => {
+  const sim = createSimulation(lvl(['. . . . . . . . .', '. . . . 4 . . . .'], 2), { seed: 1, allocation: { frost: 1 } });
+  const brick = block(sim, 4);
+  const ball = firstBall(sim);
+  fireAt(ball, brick);
+  stepN(sim, 1 / 240, 40);
+  assert.equal(brick.hp, 2);
+  assert.ok(brick.chillT > 0);
+  assert.equal(brick.chillBonus, 2);
+  damageBlock(sim, brick, 1, { kind: 'hit' });
+  assert.equal(brick.alive, false, 'chilled 1-damage hit dealt 3 and killed');
+});
+
+test('ember: burn alone finishes a brick after the single ball drains', () => {
+  const sim = simulate(lvl(['. . . . 4 . . . .'], 2), 0, { seed: 1, maxTime: 20, allocation: { ember: 1 } });
+  assert.equal(sim.result, 'win', '1 direct + 3 burn > 3hp brick');
+  assert.equal(sim.destroyedCount, 1);
+});
+
+test('gate clone preserves ball type and spent one-shot effects', () => {
+  const sim = createSimulation(lvl(['. . . . . . . . .', '. . . . 51 . . . .'], 3), { seed: 1, allocation: { heavy: 1 } });
+  const gate = block(sim, 51);
+  const ball = firstBall(sim);
+  fireAt(ball, gate, 40);
+  stepN(sim, 1 / 240, 90);
+  assert.ok(sim.balls.some(b => b.id !== ball.id && b.typeId === 'heavy' && b.r === 13), 'heavy clone exists');
+});
+
+test('heart block appends standard balls to the tail of a typed queue', () => {
+  const sim = createSimulation(lvl(['. . . . 89 . . . .'], 3), { seed: 1, allocation: { heavy: 1 } });
+  launch(sim, 0);
+  damageBlock(sim, block(sim, 89), 99, { kind: 'hit' });
+  stepN(sim, 1 / 60, 3);
+  assert.ok(sim.spawnQueue.length >= 5, `queue grew: ${sim.spawnQueue.length}`);
+  assert.ok(sim.spawnQueue.slice(-5).every(id => id === 'standard'));
+});
+
+test('hand-made legacy balls (no type fields) still work', () => {
+  const sim = createSimulation(lvl(['. . . . . . . . .', '. . . . 1 . . . .'], 1), { seed: 1 });
+  launch(sim, 0); sim.pending = 0;
+  const glass = block(sim, 1);
+  const ball = { id: 1000, x: glass.cx, y: glass.cy + 60, vx: 0, vy: -BALL_SPEED, speedFactor: 1, dmgBonus: 0, life: 0, bounces: 0, pierced: new Set(), gateHits: new Set(), portalCd: new Map(), vertStreak: 0, justBounced: false, dead: false };
+  sim.balls.push(ball);
+  stepN(sim, 1 / 240, 60);
+  assert.equal(glass.alive, false);
+});
+
+// ---------- preview ----------
+
+test('preview mirrors a piercer first ball: no bounce points on pierced blocks', () => {
+  const sim = createSimulation(lvl([
+    '. . . . 4 . . . .',
+    '. . . . 4 . . . .',
+    '. . . . 4 . . . .',
+    '. . . . 4 . . . .',
+  ], 2), { seed: 1 });
+  const info = {};
+  const pierced = previewTrajectory(sim.blocks, 0, 10, info, { ballType: 'piercer' });
+  const standard = previewTrajectory(sim.blocks, 0, 10, {}, {});
+  assert.ok(info.firstHit && info.firstHit.gid === 4);
+  assert.ok(pierced[1].y < 250, `piercer first bounce high up: y=${pierced[1].y}`);
+  assert.ok(standard[1].y > 400, `standard first bounce at bottom brick: y=${standard[1].y}`);
+});
+
+test('preview mirrors heavy radius and damage', () => {
+  const sim = createSimulation(lvl(['. . . . . . . . .', '. . . . 4 . . . .'], 3), { seed: 1 });
+  const std = previewTrajectory(sim.blocks, 0, 10, null, {});
+  const heavy = previewTrajectory(sim.blocks, 0, 10, null, { ballType: 'heavy' });
+  assert.ok(heavy[1].y - std[1].y >= 3, `heavy bounce lower by radius delta: ${heavy[1].y} vs ${std[1].y}`);
+});
+
+// ---------- determinism + soak ----------
+
+test('mixed loadout simulation is deterministic', () => {
+  const l = LEVELS[3];
+  const alloc = presetAllocation('balanced', l.burst);
+  const a = simulate(l, l.solutionAngle, { seed: 7, maxTime: 40, allocation: alloc });
+  const b = simulate(l, l.solutionAngle, { seed: 7, maxTime: 40, allocation: alloc });
+  assert.equal(a.score, b.score);
+  assert.equal(a.destroyedCount, b.destroyedCount);
+  assert.equal(a.totalSpawned, b.totalSpawned);
+  assert.deepEqual(a.events.map(e => e.kind), b.events.map(e => e.kind));
+});
+
+test('soak: every loadout family finishes cleanly on sampled levels/angles', () => {
+  const loadouts = ['heavy', 'swarm', 'piercer', 'explosive', 'splitter', 'frost', 'ember', null];
+  for (const l of LEVELS.slice(0, 5)) {
+    for (const ang of [-45, 0, 40]) {
+      for (const loadout of loadouts) {
+        const sim = simulate(l, ang, { maxTime: 25, loadout });
+        assert.equal(sim.phase, 'done', `L${l.id}@${ang} ${loadout}`);
+        assert.ok(sim.result === 'win' || sim.result === 'fail');
+        assert.ok(Number.isFinite(sim.score) && sim.score >= 0);
+        assert.ok(sim.time <= 26, `L${l.id} time ${sim.time}`);
+        assert.ok(sim.totalSpawned <= 900, 'ball cap respected');
+        for (const bl of sim.balls) assert.ok(Number.isFinite(bl.x + bl.y + bl.vx + bl.vy));
+        for (const bk of sim.blocks) assert.ok(Number.isFinite(bk.hp));
+      }
+      const preset = simulate(l, ang, { maxTime: 25, allocation: presetAllocation('balanced', l.burst) });
+      assert.equal(preset.phase, 'done', `L${l.id}@${ang} balanced`);
+    }
+  }
+});

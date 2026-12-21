@@ -1,14 +1,17 @@
 // Re-solve: sweep aim angles for every level through the real engine and
 // write the midpoint of the longest winning run into src/levels.js SOL map.
-// Usage: node tools/resolve.mjs [step=2]
+// Usage: node tools/resolve.mjs [from] [to] [step=2]   (defaults: all levels)
 import { readFileSync, writeFileSync } from 'node:fs';
 import { LEVELS } from '../src/levels.js';
 import { simulate, remainingDestructible } from '../src/engine.js';
 
-const step = Number(process.argv[2] || 2);
+const _a = process.argv[2], _b = process.argv[3], _c = process.argv[4];
+const from = _c !== undefined ? Number(_a) : _b !== undefined ? Number(_a) : 1;
+const to = _c !== undefined ? Number(_b) : _b !== undefined ? Number(_b) : 100000;
+const step = _c !== undefined ? Number(_c) : _b !== undefined ? 2 : Number(_a || 2);
 const sol = {};
 const failures = [];
-for (const lvl of LEVELS) {
+for (const lvl of LEVELS.filter(l => l.id >= from && l.id <= to)) {
   const wins = [];
   let bestRem = Infinity, bestA = 0;
   for (let a = -60; a <= 60; a += step) {
@@ -31,7 +34,12 @@ for (const lvl of LEVELS) {
 if (failures.length) { console.log('FAILURES (SOL not written):', failures.join(',')); process.exit(1); }
 const path = new URL('../src/levels.js', import.meta.url);
 let src = readFileSync(path, 'utf8');
-const line = `const SOL = { ${Object.entries(sol).map(([k, v]) => `${k}: ${v}`).join(', ')} };`;
+// Merge into existing SOL (only swept range updated), sorted by id.
+const existing = {};
+const m0 = src.match(/const SOL = \{([^}]*)\};/);
+if (m0) for (const part of m0[1].split(',')) { const mm = part.match(/(\d+)\s*:\s*(-?\d+)/); if (mm) existing[mm[1]] = Number(mm[2]); }
+Object.assign(existing, sol);
+const line = `const SOL = { ${Object.keys(existing).sort((x, y) => x - y).map(k => `${k}: ${existing[k]}`).join(', ')} };`;
 src = src.replace(/const SOL = \{[^}]*\};/, line);
 writeFileSync(path, src);
 console.log('SOL updated in src/levels.js');

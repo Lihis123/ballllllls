@@ -4,9 +4,9 @@ import { LEVELS } from '../src/levels.js';
 import { BLOCK_MAP } from '../src/blocks.js';
 import { simulate } from '../src/engine.js';
 
-test('35 levels, ids 1..35, structurally valid', () => {
-  assert.equal(LEVELS.length, 35);
-  assert.deepEqual(LEVELS.map(l => l.id), Array.from({ length: 35 }, (_, i) => i + 1));
+test('100 levels, ids 1..100, structurally valid', () => {
+  assert.equal(LEVELS.length, 100);
+  assert.deepEqual(LEVELS.map(l => l.id), Array.from({ length: 100 }, (_, i) => i + 1));
   for (const l of LEVELS) {
     assert.ok(l.burst >= 1 && l.burst <= 80, `L${l.id} burst`);
     assert.ok(l.hint.length > 10, `L${l.id} hint`);
