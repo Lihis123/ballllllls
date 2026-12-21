@@ -10,10 +10,11 @@ Runs identically in the browser, as an installable PWA, as an Android APK (Capac
 
 | Platform | How |
 |---|---|
-| **PC / browser** | `npm run serve` → http://127.0.0.1:8765 (or any static host). Install as PWA from the browser. |
+| **PC / browser** | Play live at https://lihis123.github.io/ballllllls/ — or `npm run serve` → http://127.0.0.1:8765. Install as PWA from the browser. |
+| **Multiplayer Race (1–4P)** | Click **MULTIPLAYER RACE** on the main menu to create or join a 4-letter room code. Share the invite link (`?room=CODE`), pick X levels (3–100) and a level set (Campaign Sequential, Escalating Mix, or Random Shuffle), and race to finish all X levels first. Everyone plays the exact same levels and sees every player's live level progress. |
 | **Android** | A ready-to-build Capacitor project lives in `android/`. `npm run cap:sync` then open in Android Studio, or build the debug APK: `cd android && gradlew assembleDebug` → `app/build/outputs/apk/debug/app-debug.apk` (verified: builds a 3.8 MB installable debug APK). For Play Store, create a release keystore and sign a release build there. |
 | **iOS** | On a Mac: `npm install`, `npm run cap:sync`, `npx cap add ios`, then `npm run cap:open ios` in Xcode. (Capacitor requires macOS for the iOS platform.) |
-| **GitHub Pages** | `npm run build:web`, publish the `www/` folder. |
+| **GitHub Pages** | Deployed automatically from `main` via `.github/workflows/deploy.yml` (runs `npm test`, builds `www/`, publishes to Pages). |
 
 Desktop (Electron/Tauri) also works: wrap `www/` — the game is a dependency-free static app with no build step for the web build.
 
@@ -40,13 +41,17 @@ npm run solve 1 35 2   # angle sweep per level (verify / re-tune balance)
 npm run catalogue  # regenerate docs/BLOCK_CATALOGUE.md
 npm run art        # regenerate nebula background + app icon (Python/Pillow)
 npm run build:web  # build www/ for Capacitor / Pages
+npm run dev:server # run Cloudflare Worker locally on port 8787
+npm run deploy:server # deploy Cloudflare Worker (ballllllls-race)
 ```
 
 - `src/engine.js` — deterministic pure simulation (no DOM): physics, all 100 block effects, statuses, portals/gates/mirrors, seeded RNG.
 - `src/blocks.js` — the 100-block catalogue (data + effect parameters).
 - `src/levels.js` — 100 levels + Endless generator.
 - `src/balls.js` — the 8 burst ball types, point costs, loadout expansion/presets.
-- `src/main.js` — canvas renderer, procedural block icons, particles, synthesized WebAudio SFX, input, screens.
+- `src/net/` — 1–4P multiplayer race protocol (`protocol.js`), pure room state machine (`roomLogic.js`), and WebSocket client (`client.js`).
+- `server/index.js` — Cloudflare Worker + SQLite Durable Object (`RaceRoom`) handling rooms, live progress, reconnects, and race finish.
+- `src/main.js` — canvas renderer, procedural block icons, particles, synthesized WebAudio SFX, input, screens, multiplayer lobby/HUD/podium.
 - `tests/` — node:test suites: catalogue validity, every effect family, physics, determinism, random-angle soak on all levels, and one-burst solvability of every level.
 
 ### A note on graphics

@@ -1,8 +1,9 @@
 // BALLLLLLLS! service worker — offline app shell cache (bump VERSION to update).
-const VERSION = 'ballllllls-v9';
+const VERSION = 'ballllllls-v10';
 const ASSETS = [
   '.', 'index.html', 'styles.css', 'manifest.webmanifest', 'icon.svg',
   'src/main.js', 'src/engine.js', 'src/blocks.js', 'src/levels.js', 'src/balls.js',
+  'src/net/protocol.js', 'src/net/client.js',
   'assets/bg-nebula.png', 'assets/icon-512.png',
 ];
 self.addEventListener('install', e => {
@@ -14,6 +15,7 @@ self.addEventListener('activate', e => {
 });
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
+  if (new URL(e.request.url).origin !== location.origin) return;
   e.respondWith(
     caches.match(e.request, { ignoreSearch: true }).then(hit =>
       hit || fetch(e.request).then(res => {

@@ -31,6 +31,11 @@
       <button id="btn-pause" class="icon-btn" aria-label="Pause">Ⅱ</button>
     </div>
   </header>
+  <div id="race-bar" class="hidden" aria-label="Race standings">
+    <div id="race-players"></div>
+    <div id="race-meta"></div>
+  </div>
+  <div id="race-live-region" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
   <div id="combo" class="hidden">COMBO ×2</div>
 
   <!-- Game canvas -->
@@ -73,6 +78,7 @@
       <div class="tagline">Aim carefully. Fire ONCE. Destroy them all.</div>
       <p class="menu-desc">Every level is a single burst of bouncing balls. If any block survives, you fail. 100 block types — bombs, splitters, portals, gates, mirrors, bosses.</p>
       <button id="btn-play" class="big-btn primary">▶ PLAY</button>
+      <button id="btn-multiplayer" class="big-btn race-cta">🏁 MULTIPLAYER RACE <span class="cta-sub">1–4P</span></button>
       <div class="menu-row">
         <button id="btn-levels" class="big-btn">LEVELS</button>
         <button id="btn-endless" class="big-btn">ENDLESS</button>
@@ -147,6 +153,126 @@
       <button id="btn-result-menu" class="big-btn">MENU</button>
     </div>
   </section>
+
+  <!-- MULTIPLAYER RACE LOBBY -->
+  <dialog id="dialog-race-lobby" class="race-dialog" aria-labelledby="race-lobby-heading">
+    <div class="race-dialog-inner">
+      <div class="race-head">
+        <div>
+          <p class="race-eyebrow">1–4 PLAYER RACE · CROSS-PLAY</p>
+          <h1 id="race-lobby-heading">Multiplayer Race</h1>
+        </div>
+        <div class="race-head-right">
+          <span id="race-room-badge" class="race-pill-badge" hidden>ROOM: ----</span>
+          <button id="btn-race-close" type="button" class="icon-btn close-btn" aria-label="Close race lobby">✕</button>
+        </div>
+      </div>
+
+      <p id="race-error" class="race-error" role="alert" hidden></p>
+
+      <div id="race-landing">
+        <div class="race-field">
+          <label for="race-name">Display Name</label>
+          <input id="race-name" type="text" maxlength="16" placeholder="Player" autocomplete="nickname">
+        </div>
+
+        <button id="btn-race-create" type="button" class="big-btn primary">CREATE ROOM</button>
+
+        <div class="race-join-row">
+          <label for="race-join-code" class="visually-hidden">Room Code</label>
+          <input id="race-join-code" type="text" maxlength="4" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false">
+          <button id="btn-race-join" type="button" class="big-btn">JOIN ROOM</button>
+        </div>
+
+        <details id="race-server-details" class="race-server-details">
+          <summary>Custom Server URL</summary>
+          <div class="race-field">
+            <label for="race-server-url">Worker URL</label>
+            <div class="race-server-row">
+              <input id="race-server-url" type="url" placeholder="https://ballllllls-race.ville-mannermaa.workers.dev">
+              <button id="btn-race-server-reset" type="button" class="big-btn small">Default</button>
+            </div>
+          </div>
+        </details>
+
+        <button id="btn-race-back" type="button" class="big-btn small">BACK TO MENU</button>
+      </div>
+
+      <div id="race-room-view" hidden>
+        <div class="race-code-banner">
+          <div>
+            <span class="race-code-label">Share this code or invite link</span>
+            <div id="race-code-display" class="race-code-display">----</div>
+            <span id="race-invite-url" class="visually-hidden"></span>
+          </div>
+          <div class="race-share-btns">
+            <span class="copy-wrap">
+              <button id="btn-race-copy" type="button" class="big-btn small" command="--copy" commandfor="race-invite-url">Copy Link</button>
+              <span class="copy-tip" role="status"></span>
+            </span>
+            <button id="btn-race-share" type="button" class="big-btn small" hidden>Share</button>
+          </div>
+        </div>
+
+        <div id="race-host-controls" class="race-host-controls">
+          <div class="race-field">
+            <label for="race-level-count">Levels to Win</label>
+            <select id="race-level-count">
+              <option value="3">3 levels</option>
+              <option value="5">5 levels</option>
+              <option value="10" selected>10 levels</option>
+              <option value="15">15 levels</option>
+              <option value="20">20 levels</option>
+              <option value="30">30 levels</option>
+              <option value="50">50 levels</option>
+              <option value="100">100 levels</option>
+            </select>
+          </div>
+          <div class="race-field">
+            <label for="race-course-mode">Level Set</label>
+            <select id="race-course-mode">
+              <option value="campaign">Campaign Sequential</option>
+              <option value="escalating">Escalating Mix</option>
+              <option value="random">Random Shuffle</option>
+            </select>
+          </div>
+          <div id="race-start-level-wrap" class="race-field">
+            <label for="race-start-level">Start Level (1–100)</label>
+            <input id="race-start-level" type="number" min="1" max="100" value="1">
+          </div>
+          <div id="race-seed-wrap" class="race-field" hidden>
+            <label for="race-seed">Seed (optional)</label>
+            <input id="race-seed" type="text" maxlength="32" placeholder="Random" autocomplete="off">
+          </div>
+        </div>
+
+        <ul id="race-player-list" class="race-player-list" role="list"></ul>
+        <p id="race-summary-note" class="panel-note"></p>
+
+        <div class="race-actions">
+          <button id="btn-race-start" type="button" class="big-btn primary" hidden>START RACE</button>
+          <button id="btn-race-ready" type="button" class="big-btn primary" hidden>READY</button>
+          <button id="btn-race-leave" type="button" class="big-btn">LEAVE ROOM</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- MULTIPLAYER RACE FINISH -->
+  <dialog id="dialog-race-finish" class="race-dialog" aria-labelledby="race-finish-heading">
+    <div class="race-dialog-inner">
+      <div class="race-finish-head">
+        <p id="race-finish-eyebrow" class="race-eyebrow">RACE FINISHED</p>
+        <h1 id="race-finish-heading">WINNER!</h1>
+        <p id="race-finish-sub" class="menu-desc"></p>
+      </div>
+      <ol id="race-standings" class="race-standings" role="list"></ol>
+      <div class="race-actions">
+        <button id="btn-race-rematch" type="button" class="big-btn primary">BACK TO LOBBY</button>
+        <button id="btn-race-finish-leave" type="button" class="big-btn">LEAVE ROOM</button>
+      </div>
+    </div>
+  </dialog>
 </div>
 <script type="module" src="src/main.js"></script>
 </body>

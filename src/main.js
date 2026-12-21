@@ -7,6 +7,11 @@ import {
   FIELD_W, FIELD_H, CELL, GRID_TOP, BALL_R, SHOOTER, clamp, MAX_AIM_DEG,
 } from './engine.js';
 import { BALL_TYPES, BALL_MAP, sanitizeAllocation, allocationCost, fillStandard, presetAllocation, PRESETS } from './balls.js';
+import { RaceClient, resolveRaceServerUrl } from './net/client.js';
+import {
+  DEFAULT_RACE_SERVER_URL, formatRaceTime, formatRaceTimePrecise,
+  normalizeRoomCode, sanitizePlayerName, sortRaceStandings,
+} from './net/protocol.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('game'), ctx = canvas.getContext('2d');
@@ -17,7 +22,7 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
 };
 const progress = Object.assign({ unlocked: 1, stars: {}, scores: {} }, store.get('bbb_progress', {}));
-const settings = Object.assign({ sound: true, speedIdx: 0, loadout: null }, store.get('bbb_settings', {}));
+const settings = Object.assign({ sound: true, speedIdx: 0, loadout: null, playerName: '' }, store.get('bbb_settings', {}));
 // Player's saved ball mix (allocation counts). Empty = all-Standard burst.
 let uiAllocation = sanitizeAllocation(settings.loadout);
 const SPEEDS = [1, 2, 4];
@@ -251,6 +256,9 @@ function processEvents(evs) {
 let sim = null, currentLevel = null, mode = 'campaign', endlessDepth = 1, bankedScore = 0;
 let aimAngle = 0, paused = false, resultShown = false, resultTimer = -1;
 let screen = 'menu'; // 'menu' | 'game'
+let raceRoom = null, raceStageIndex = 0, raceStageAttempts = 0, raceActiveStartedAt = null;
+let racePulseIds = new Map(); // playerId -> expireMs
+let lastLiveMsg = '';
 
 let levelStartAt = 0;
 function resetSim(level, announce = false) {
@@ -272,13 +280,21 @@ function startLevel(level, m = 'campaign') {
   screen = 'game';
   showGameUI(true);
   hideScreens();
-  $('hud-name').textContent = m === 'endless' ? `Endless · Depth ${endlessDepth}` : `Level ${level.id} — ${level.name}`;
+  if (m === 'race' && raceRoom?.race) {
+    $('hud-name').textContent = `Stage ${raceStageIndex + 1}/${raceRoom.race.levelIds.length} · Lv ${level.id} ${level.name}`;
+    $('race-bar').classList.remove('hidden');
+    updateRaceBar();
+  } else {
+    $('hud-name').textContent = m === 'endless' ? `Endless · Depth ${endlessDepth}` : `Level ${level.id} — ${level.name}`;
+    $('race-bar').classList.add('hidden');
+  }
   $('hud-sub').textContent = level.sub || '';
 }
 function showGameUI(on) {
   $('hud').classList.toggle('hidden', !on);
   $('controls').classList.toggle('hidden', !on);
   $('loadout').classList.toggle('hidden', !on);
+  $('race-bar').classList.toggle('hidden', !(on && mode === 'race' && raceRoom));
   if (!on) $('aim-banner').classList.add('hidden');
 }
 function hideScreens() {
@@ -397,12 +413,30 @@ function launchSim() {
   $('btn-launch').disabled = true;
 }
 $('btn-launch').addEventListener('click', launchSim);
-$('btn-retry').addEventListener('click', () => { if (currentLevel) resetSim(currentLevel, true); });
+function retryCurrentLevel() {
+  if (!currentLevel) return;
+  if (mode === 'race' && sim && (sim.phase === 'firing' || sim.phase === 'done')) {
+    raceStageAttempts += 1;
+  }
+  resetSim(currentLevel, true);
+}
+$('btn-retry').addEventListener('click', retryCurrentLevel);
 window.addEventListener('keydown', e => {
+  const tag = document.activeElement?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+  if ($('dialog-race-lobby').open || $('dialog-race-finish').open) return;
+  if (!$('screen-result').classList.contains('hidden')) {
+    if (e.code === 'Space' || e.code === 'Enter') {
+      e.preventDefault();
+      if (!$('btn-next').classList.contains('hidden')) $('btn-next').click();
+      else if (!$('btn-result-retry').classList.contains('hidden')) $('btn-result-retry').click();
+    }
+    return;
+  }
   if (e.code === 'Space') { e.preventDefault(); if (screen === 'game') launchSim(); }
   else if (e.code === 'ArrowLeft') { e.preventDefault(); setAim(aimAngle - (e.shiftKey ? 5 : 1)); }
   else if (e.code === 'ArrowRight') { e.preventDefault(); setAim(aimAngle + (e.shiftKey ? 5 : 1)); }
-  else if (e.code === 'KeyR' && screen === 'game') resetSim(currentLevel, true);
+  else if (e.code === 'KeyR' && screen === 'game') retryCurrentLevel();
   else if (e.code === 'Escape') {
     if (!$('screen-pause').classList.contains('hidden')) resumeGame();
     else if (screen === 'game') pauseGame();
@@ -443,11 +477,11 @@ $('btn-blocks').addEventListener('click', () => { buildEncyclopedia(); openScree
 document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => {
   if (screen === 'game') openScreen(null); else gotoMenu();
 }));
-$('btn-back').addEventListener('click', gotoMenu);
+$('btn-back').addEventListener('click', () => { if (mode === 'race') leaveRaceToMenu(); else gotoMenu(); });
 $('btn-pause').addEventListener('click', pauseGame);
 $('btn-resume').addEventListener('click', resumeGame);
-$('btn-restart').addEventListener('click', () => { hideScreens(); resetSim(currentLevel, true); paused = false; });
-$('btn-quit').addEventListener('click', gotoMenu);
+$('btn-restart').addEventListener('click', () => { hideScreens(); paused = false; retryCurrentLevel(); });
+$('btn-quit').addEventListener('click', () => { if (mode === 'race') leaveRaceToMenu(); else gotoMenu(); });
 $('btn-sound').addEventListener('click', () => {
   settings.sound = !settings.sound; saveSettings(); refreshMenuProgress();
   if (settings.sound) { AudioSys.ensure(); SampleBank.startMusic(); AudioSys.tone(880, 0.1, 'triangle', 0.2); }
@@ -457,20 +491,39 @@ $('btn-speed').addEventListener('click', () => {
   settings.speedIdx = (settings.speedIdx + 1) % SPEEDS.length; saveSettings(); refreshMenuProgress();
   AudioSys.ensure(); AudioSys.tone(700, 0.07, 'square', 0.15);
 });
-function pauseGame() { if (screen !== 'game' || !sim || sim.phase === 'done') return; paused = true; openScreen('screen-pause'); }
+function pauseGame() {
+  if (screen !== 'game' || !sim || sim.phase === 'done') return;
+  paused = mode !== 'race';
+  const pausePanel = $('screen-pause');
+  pausePanel.querySelector('.logo').textContent = mode === 'race' ? 'RACE MENU (CLOCK LIVE)' : 'PAUSED';
+  $('btn-quit').textContent = mode === 'race' ? 'LEAVE RACE ROOM' : 'QUIT TO MENU';
+  openScreen('screen-pause');
+}
 function resumeGame() { paused = false; hideScreens(); }
-document.addEventListener('visibilitychange', () => { if (document.hidden && screen === 'game' && sim && sim.phase === 'firing') pauseGame(); });
+document.addEventListener('visibilitychange', () => {
+  if (mode !== 'race' && document.hidden && screen === 'game' && sim && sim.phase === 'firing') pauseGame();
+});
 
 let endlessNextAction = null; // set by showResult() in endless mode; consumed here exactly once
 $('btn-next').addEventListener('click', () => {
   hideScreens();
+  if (mode === 'race' && raceRoom?.race) {
+    const nextIdx = raceStageIndex + 1;
+    if (nextIdx < raceRoom.race.levelIds.length) {
+      raceStageIndex = nextIdx;
+      raceStageAttempts = 0;
+      const lvl = levelById(raceRoom.race.levelIds[raceStageIndex]);
+      if (lvl) startLevel(lvl, 'race');
+    }
+    return;
+  }
   if (endlessNextAction) { const f = endlessNextAction; endlessNextAction = null; f(); return; }
   if (mode === 'endless') return; // safety: endless always sets endlessNextAction
   const next = levelById(Math.min(currentLevel.id + 1, LEVELS.length));
   if (next) startLevel(next);
 });
-$('btn-result-retry').addEventListener('click', () => { hideScreens(); resetSim(currentLevel, true); });
-$('btn-result-menu').addEventListener('click', gotoMenu);
+$('btn-result-retry').addEventListener('click', () => { hideScreens(); retryCurrentLevel(); });
+$('btn-result-menu').addEventListener('click', () => { if (mode === 'race') leaveRaceToMenu(); else gotoMenu(); });
 
 function computeStars() {
   if (!sim || sim.result !== 'win') return 0;
@@ -482,6 +535,46 @@ function showResult() {
   const win = sim.result === 'win';
   const title = $('result-title'), starsEl = $('result-stars');
   title.classList.toggle('fail', !win);
+  if (mode === 'race' && raceRoom?.race) {
+    endlessNextAction = null;
+    const total = raceRoom.race.levelIds.length;
+    $('btn-result-menu').textContent = 'LEAVE RACE';
+    if (win) {
+      raceClient.reportLevelCleared({
+        stageIndex: raceStageIndex,
+        score: sim.score,
+        attemptsDelta: raceStageAttempts + 1,
+      });
+      const isFinal = raceStageIndex + 1 >= total;
+      title.textContent = isFinal ? 'FINISHING RACE…' : `STAGE ${raceStageIndex + 1}/${total} CLEAR!`;
+      starsEl.innerHTML = '★'.repeat(Math.max(1, computeStars()));
+      $('result-text').textContent = isFinal
+        ? 'You cleared the final level! Waiting for final race confirmation…'
+        : `Cleared Lv ${currentLevel.id} in ${raceStageAttempts + 1} burst${raceStageAttempts ? 's' : ''}. Push on!`;
+      $('btn-result-retry').classList.add('hidden');
+      $('btn-next').textContent = 'NEXT STAGE ›';
+      $('btn-next').classList.toggle('hidden', isFinal);
+      AudioSys.winSnd();
+      burstFx(FIELD_W / 2, 300, '#ffd23f', 36, 360, 0.9, 5);
+      openScreen('screen-result');
+      if (!isFinal) $('btn-next').focus();
+    } else {
+      raceStageAttempts += 1;
+      const rem = remainingDestructible(sim);
+      title.textContent = 'BURST SPENT…';
+      starsEl.innerHTML = '<span class="dim-star">✕</span>';
+      $('result-text').textContent = `${rem} block${rem === 1 ? '' : 's'} survived. Retry fast — the race clock is running!`;
+      $('btn-next').classList.add('hidden');
+      $('btn-result-retry').classList.remove('hidden');
+      $('btn-result-retry').textContent = 'TRY AGAIN';
+      AudioSys.failSnd();
+      openScreen('screen-result');
+      $('btn-result-retry').focus();
+    }
+    $('result-score').textContent = `${sim.score.toLocaleString()} pts`;
+    return;
+  }
+  $('btn-result-menu').textContent = 'MENU';
   if (mode === 'endless') {
     bankedScore = win ? bankedScore + sim.score : bankedScore;
     title.textContent = win ? `DEPTH ${endlessDepth} CLEAR!` : 'BURST SPENT…';
@@ -1111,7 +1204,9 @@ function frame(nowMs) {
         if (Math.random() < 0.7) particles.push({ x: b.x, y: b.y, vx: -b.vx * 0.05, vy: -b.vy * 0.05, life: 0.28, maxLife: 0.28, color: (BALL_MAP[b.typeId] || BALL_MAP.standard).color, size: 3.2 });
       }
     }
-    if (sim.phase === 'done' && !resultShown && resultTimer < 0) resultTimer = 0.75;
+    if (sim.phase === 'done' && !resultShown && resultTimer < 0) {
+      resultTimer = (mode === 'race' && sim.result === 'win') ? 0.35 : 0.75;
+    }
   }
   if (resultTimer > 0) {
     resultTimer -= dt;
@@ -1142,6 +1237,464 @@ function frame(nowMs) {
 
   render(nowMs);
   if (screen === 'game') updateHUD();
+  if (mode === 'race' && raceRoom?.status === 'RACING') updateRaceClock();
+}
+
+// ---------------- multiplayer race (1-4P) ----------------
+function announceRace(text) {
+  const el = $('race-live-region');
+  if (!el) return;
+  let msg = text;
+  if (msg === lastLiveMsg) msg += '\u00A0';
+  lastLiveMsg = msg;
+  el.textContent = '';
+  requestAnimationFrame(() => { el.textContent = msg; });
+}
+
+function setRoomUrlParam(code) {
+  if (!window.history?.replaceState) return;
+  try {
+    const url = new URL(window.location.href);
+    if (code) url.searchParams.set('room', code);
+    else url.searchParams.delete('room');
+    window.history.replaceState({}, '', url.toString());
+  } catch {}
+}
+
+function getInviteUrl(code) {
+  return `${window.location.origin}${window.location.pathname}?room=${code}`;
+}
+
+function setRaceError(msg) {
+  const el = $('race-error');
+  if (!el) return;
+  if (!msg) { el.hidden = true; el.textContent = ''; }
+  else { el.hidden = false; el.textContent = msg; }
+}
+
+function openRaceLobby({ prefillCode = '', keepRoom = false } = {}) {
+  AudioSys.ensure();
+  setRaceError(null);
+  $('race-name').value = settings.playerName || '';
+  $('race-server-url').value = raceClient.getServerUrl();
+  if (prefillCode) $('race-join-code').value = prefillCode.toUpperCase().slice(0, 4);
+  if (!keepRoom && !raceRoom) {
+    $('race-landing').hidden = false;
+    $('race-room-view').hidden = true;
+    $('race-room-badge').hidden = true;
+  }
+  const dlg = $('dialog-race-lobby');
+  if (!dlg.open) dlg.showModal();
+}
+
+function closeRaceLobby() {
+  const dlg = $('dialog-race-lobby');
+  if (dlg.open) dlg.close();
+}
+
+function closeRaceFinish() {
+  const dlg = $('dialog-race-finish');
+  if (dlg.open) dlg.close();
+}
+
+function leaveRaceToMenu() {
+  raceClient.leaveRoom();
+  raceRoom = null;
+  raceActiveStartedAt = null;
+  raceStageIndex = 0;
+  raceStageAttempts = 0;
+  racePulseIds.clear();
+  setRoomUrlParam(null);
+  closeRaceLobby();
+  closeRaceFinish();
+  $('btn-result-menu').textContent = 'MENU';
+  mode = 'campaign';
+  gotoMenu();
+}
+
+function renderRaceLobby(room) {
+  const meId = raceClient.playerId;
+  const isHost = Boolean(meId && room.hostId === meId);
+  const me = room.players.find(p => p.id === meId);
+
+  $('race-landing').hidden = true;
+  $('race-room-view').hidden = false;
+  $('race-room-badge').hidden = false;
+  $('race-room-badge').textContent = `ROOM: ${room.roomCode}`;
+  $('race-code-display').textContent = room.roomCode;
+  $('race-invite-url').textContent = getInviteUrl(room.roomCode);
+
+  const lvlSel = $('race-level-count');
+  const modeSel = $('race-course-mode');
+  const startInp = $('race-start-level');
+  const seedInp = $('race-seed');
+  lvlSel.value = String(room.config.levelCount);
+  modeSel.value = room.config.courseMode;
+  startInp.value = String(room.config.startLevel);
+  if (document.activeElement !== seedInp) seedInp.value = room.config.seedRaw || '';
+  lvlSel.disabled = !isHost;
+  modeSel.disabled = !isHost;
+  startInp.disabled = !isHost;
+  seedInp.disabled = !isHost;
+
+  const isCampaign = room.config.courseMode === 'campaign';
+  $('race-start-level-wrap').hidden = !isCampaign;
+  $('race-seed-wrap').hidden = isCampaign;
+
+  const list = $('race-player-list');
+  list.replaceChildren();
+  for (const p of room.players) {
+    const li = document.createElement('li');
+    li.className = 'race-player-row';
+    const left = document.createElement('div');
+    left.className = 'race-player-left';
+    const dot = document.createElement('span');
+    dot.className = 'race-player-swatch';
+    dot.style.background = p.color;
+    const nm = document.createElement('strong');
+    nm.textContent = p.id === meId ? `${p.name} (You)` : p.name;
+    left.append(dot, nm);
+
+    const badges = document.createElement('div');
+    badges.className = 'race-player-badges';
+    if (p.isHost) {
+      const b = document.createElement('span');
+      b.className = 'race-badge is-host'; b.textContent = 'HOST';
+      badges.appendChild(b);
+    }
+    const r = document.createElement('span');
+    r.className = 'race-badge' + (!p.connected ? ' is-offline' : p.ready ? ' is-ready' : '');
+    r.textContent = !p.connected ? 'OFFLINE' : p.ready ? 'READY' : 'WAIT';
+    badges.appendChild(r);
+    li.append(left, badges);
+    list.appendChild(li);
+  }
+
+  const modeLabel = { campaign: 'Campaign sequential', escalating: 'Escalating mix', random: 'Random shuffle' }[room.config.courseMode] || 'Campaign';
+  $('race-summary-note').textContent = `First to clear ${room.config.levelCount} level${room.config.levelCount === 1 ? '' : 's'} · ${modeLabel} · Same levels for all players (${room.players.length}/${room.maxPlayers}).`;
+
+  const startBtn = $('btn-race-start');
+  const readyBtn = $('btn-race-ready');
+  if (isHost) {
+    startBtn.hidden = false;
+    readyBtn.hidden = true;
+    const guests = room.players.filter(p => !p.isHost && p.connected);
+    const allReady = guests.every(p => p.ready);
+    const onlineCount = room.players.filter(p => p.connected).length;
+    startBtn.disabled = !allReady;
+    startBtn.textContent = allReady ? `START RACE (${onlineCount}P)` : 'WAITING FOR READY…';
+  } else {
+    startBtn.hidden = true;
+    readyBtn.hidden = false;
+    readyBtn.textContent = me?.ready ? 'UNREADY' : 'READY';
+  }
+
+  closeRaceFinish();
+  const dlg = $('dialog-race-lobby');
+  if (!dlg.open) dlg.showModal();
+}
+
+function updateRaceClock() {
+  if (!raceRoom?.race) return;
+  const elapsed = raceRoom.status === 'FINISHED'
+    ? raceRoom.elapsedMs
+    : Math.max(0, raceClient.getServerNow() - raceRoom.race.startedAt);
+  const ping = raceClient.rttMs > 0 ? ` · ${raceClient.rttMs}ms` : '';
+  setText('race-meta', `${formatRaceTime(elapsed)} · ${raceRoom.roomCode}${ping}`);
+}
+
+function updateRaceBar() {
+  if (!raceRoom?.race) return;
+  const total = raceRoom.race.levelIds.length;
+  const now = performance.now();
+  const sorted = sortRaceStandings(raceRoom.players);
+  const meId = raceClient.playerId;
+  const container = $('race-players');
+  container.replaceChildren();
+  sorted.forEach((p, idx) => {
+    const pill = document.createElement('div');
+    const finished = p.finishRank !== null && p.finishRank !== undefined;
+    const pulseUntil = racePulseIds.get(p.id) || 0;
+    pill.className = 'race-player-pill'
+      + (p.id === meId ? ' is-me' : '')
+      + (idx === 0 && p.completedLevels > 0 ? ' is-leader' : '')
+      + (finished ? ' is-finished' : '')
+      + (!p.connected ? ' is-offline' : '')
+      + (pulseUntil > now ? ' pulse-advance' : '');
+    const dot = document.createElement('span');
+    dot.className = 'race-pill-dot'; dot.style.background = p.color;
+    const nm = document.createElement('span');
+    nm.className = 'race-pill-name'; nm.textContent = p.name;
+    const lvl = document.createElement('span');
+    lvl.className = 'race-pill-lvl';
+    lvl.textContent = finished ? `🏆 ${total}/${total}` : `Lv ${Math.min(p.completedLevels + 1, total)}/${total}`;
+    const track = document.createElement('span');
+    track.className = 'race-pill-track';
+    const fill = document.createElement('span');
+    fill.className = 'race-pill-fill';
+    fill.style.width = `${Math.min(100, Math.round((p.completedLevels / Math.max(1, total)) * 100))}%`;
+    fill.style.background = finished ? '#ffd23f' : p.color;
+    track.appendChild(fill);
+    pill.append(dot, nm, lvl, track);
+    container.appendChild(pill);
+  });
+  updateRaceClock();
+}
+
+function renderRaceFinish(room) {
+  const sorted = sortRaceStandings(room.players);
+  const winner = sorted[0];
+  const meId = raceClient.playerId;
+  const isHost = Boolean(meId && room.hostId === meId);
+  const total = room.race?.levelIds.length || room.config.levelCount;
+  const iWon = winner && winner.id === meId;
+
+  $('race-finish-heading').textContent = iWon
+    ? '🏆 YOU WON!'
+    : winner ? `${winner.name} WINS!` : 'RACE OVER';
+  const winTime = winner?.finishMs != null ? formatRaceTimePrecise(winner.finishMs) : formatRaceTime(room.elapsedMs);
+  $('race-finish-sub').textContent = `First to clear ${total} level${total === 1 ? '' : 's'} · Winning time ${winTime}`;
+
+  const list = $('race-standings');
+  list.replaceChildren();
+  sorted.forEach((p, idx) => {
+    const li = document.createElement('li');
+    li.className = 'race-standing-row' + (idx === 0 ? ' is-winner' : '');
+    const rank = document.createElement('span');
+    rank.className = 'race-standing-rank'; rank.textContent = `#${idx + 1}`;
+    const main = document.createElement('div');
+    main.className = 'race-standing-main';
+    const dot = document.createElement('span');
+    dot.className = 'race-player-swatch'; dot.style.background = p.color;
+    const nm = document.createElement('strong');
+    nm.textContent = p.id === meId ? `${p.name} (You)` : p.name;
+    main.append(dot, nm);
+    const stats = document.createElement('div');
+    stats.className = 'race-standing-stats';
+    const line1 = document.createElement('strong');
+    line1.textContent = p.finishMs != null
+      ? `🏆 ${formatRaceTimePrecise(p.finishMs)}`
+      : `${p.completedLevels}/${total} cleared`;
+    const line2 = document.createElement('span');
+    line2.textContent = `${(p.score || 0).toLocaleString()} pts · ${p.attempts || 0} burst${p.attempts === 1 ? '' : 's'}`;
+    stats.append(line1, line2);
+    li.append(rank, main, stats);
+    list.appendChild(li);
+  });
+
+  const rematchBtn = $('btn-race-rematch');
+  rematchBtn.disabled = !isHost;
+  rematchBtn.textContent = isHost ? 'BACK TO LOBBY' : 'WAITING FOR HOST…';
+
+  hideScreens();
+  closeRaceLobby();
+  const dlg = $('dialog-race-finish');
+  if (!dlg.open) dlg.showModal();
+  if (iWon) {
+    AudioSys.winSnd();
+    burstFx(FIELD_W / 2, 300, '#ffd23f', 44, 380, 1.0, 5);
+    burstFx(FIELD_W / 2, 300, '#5ce1ff', 32, 320, 1.0, 5);
+  } else {
+    AudioSys.tone(440, 0.22, 'triangle', 0.22);
+    AudioSys.tone(330, 0.3, 'triangle', 0.18, null, 0.16);
+  }
+  announceRace(winner ? `${winner.name} won the race in ${winTime}` : 'Race finished');
+}
+
+const raceClient = new RaceClient({
+  onWelcome: (playerId, roomCode) => {
+    setRaceError(null);
+    setRoomUrlParam(roomCode);
+  },
+  onRoomState: (room, event) => {
+    raceRoom = room;
+    if (event?.kind === 'player_advance' && event.playerId !== raceClient.playerId && mode === 'race') {
+      racePulseIds.set(event.playerId, performance.now() + 800);
+      const nextLv = Math.min(event.completedLevels + 1, event.totalLevels);
+      floatFx(FIELD_W / 2, 165, `${event.playerName} → LV ${nextLv}/${event.totalLevels}`, event.color || '#5ce1ff', 22);
+      AudioSys.tone(660, 0.08, 'triangle', 0.12);
+      announceRace(`${event.playerName} reached stage ${nextLv} of ${event.totalLevels}`);
+    }
+    if (room.status === 'LOBBY') {
+      if (mode === 'race' || $('dialog-race-finish').open) {
+        raceActiveStartedAt = null;
+        mode = 'campaign';
+        screen = 'menu';
+        showGameUI(false);
+        openScreen('screen-menu');
+      }
+      renderRaceLobby(room);
+    } else if (room.status === 'RACING' && room.race) {
+      closeRaceLobby();
+      closeRaceFinish();
+      const me = room.players.find(p => p.id === raceClient.playerId);
+      const targetStage = Math.min(me ? me.completedLevels : 0, room.race.levelIds.length - 1);
+      if (mode !== 'race' || raceActiveStartedAt !== room.race.startedAt) {
+        raceActiveStartedAt = room.race.startedAt;
+        raceStageIndex = targetStage;
+        raceStageAttempts = 0;
+        const lvl = levelById(room.race.levelIds[raceStageIndex]) || LEVELS[0];
+        startLevel(lvl, 'race');
+        AudioSys.launchSnd();
+        announceRace(`Race started! First to clear ${room.race.levelIds.length} levels.`);
+      } else {
+        updateRaceBar();
+      }
+    } else if (room.status === 'FINISHED') {
+      resultTimer = -1;
+      resultShown = true;
+      updateRaceBar();
+      renderRaceFinish(room);
+    }
+  },
+  onError: (message) => {
+    if ($('dialog-race-lobby').open) setRaceError(message);
+    else if (mode === 'race') { floatFx(FIELD_W / 2, 220, message, '#ff5c7a', 18); announceRace(message); }
+  },
+  onDisconnect: (reason) => {
+    setRaceError(reason || 'Connection lost.');
+    if (mode === 'race') {
+      openRaceLobby({ keepRoom: false });
+      $('race-landing').hidden = false;
+      $('race-room-view').hidden = true;
+      $('race-room-badge').hidden = true;
+    }
+  },
+  onPingUpdate: () => { if (mode === 'race') updateRaceClock(); },
+});
+
+// Wire lobby UI controls
+function savePlayerName() {
+  settings.playerName = sanitizePlayerName($('race-name').value, '');
+  saveSettings();
+}
+function applyServerInput() {
+  const val = $('race-server-url').value.trim();
+  raceClient.setServerUrl(val || DEFAULT_RACE_SERVER_URL);
+}
+$('btn-multiplayer').addEventListener('click', () => openRaceLobby());
+$('btn-race-close').addEventListener('click', () => {
+  if (raceRoom) leaveRaceToMenu(); else closeRaceLobby();
+});
+$('btn-race-back').addEventListener('click', () => closeRaceLobby());
+$('btn-race-server-reset').addEventListener('click', () => {
+  $('race-server-url').value = DEFAULT_RACE_SERVER_URL;
+  raceClient.setServerUrl(DEFAULT_RACE_SERVER_URL);
+});
+$('btn-race-create').addEventListener('click', async () => {
+  AudioSys.ensure();
+  setRaceError(null);
+  savePlayerName();
+  applyServerInput();
+  const btn = $('btn-race-create');
+  btn.disabled = true; btn.textContent = 'CREATING…';
+  try {
+    await raceClient.createRoom(settings.playerName || 'Player');
+  } catch (err) {
+    setRaceError(err?.message || 'Could not create room.');
+  } finally {
+    btn.disabled = false; btn.textContent = 'CREATE ROOM';
+  }
+});
+$('btn-race-join').addEventListener('click', async () => {
+  AudioSys.ensure();
+  setRaceError(null);
+  savePlayerName();
+  applyServerInput();
+  const code = normalizeRoomCode($('race-join-code').value);
+  if (!code) { setRaceError('Enter a valid 4-character room code.'); $('race-join-code').focus(); return; }
+  const btn = $('btn-race-join');
+  btn.disabled = true; btn.textContent = 'JOINING…';
+  try {
+    await raceClient.joinRoom(code, settings.playerName || 'Player');
+  } catch (err) {
+    setRaceError(err?.message || 'Could not join room.');
+  } finally {
+    btn.disabled = false; btn.textContent = 'JOIN ROOM';
+  }
+});
+$('race-level-count').addEventListener('change', e => raceClient.updateLobby({ levelCount: +e.target.value }));
+$('race-course-mode').addEventListener('change', e => raceClient.updateLobby({ courseMode: e.target.value }));
+$('race-start-level').addEventListener('change', e => raceClient.updateLobby({ startLevel: +e.target.value }));
+$('race-seed').addEventListener('change', e => raceClient.updateLobby({ seedRaw: e.target.value }));
+$('btn-race-start').addEventListener('click', () => { AudioSys.ensure(); raceClient.startRace(); });
+$('btn-race-ready').addEventListener('click', () => {
+  const me = raceRoom?.players.find(p => p.id === raceClient.playerId);
+  if (me) raceClient.updateLobby({ ready: !me.ready });
+});
+$('btn-race-leave').addEventListener('click', leaveRaceToMenu);
+$('btn-race-rematch').addEventListener('click', () => raceClient.returnToLobby());
+$('btn-race-finish-leave').addEventListener('click', leaveRaceToMenu);
+
+// Native Web Share when supported
+if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+  const shareBtn = $('btn-race-share');
+  shareBtn.hidden = false;
+  shareBtn.addEventListener('click', () => {
+    if (!raceRoom) return;
+    const url = getInviteUrl(raceRoom.roomCode);
+    navigator.share({
+      title: 'BALLLLLLLS! Multiplayer Race',
+      text: `Race me in BALLLLLLLS! Room code: ${raceRoom.roomCode}`,
+      url,
+    }).catch(() => {});
+  });
+}
+
+// Copy Link button (Modern Web Guidance: Invoker Commands + fallback + live status bubble)
+const copyTimers = new WeakMap();
+let lastCopyMsg = '';
+function reportCopy(button, ok) {
+  const tip = button.nextElementSibling;
+  if (!tip) return;
+  clearTimeout(copyTimers.get(button));
+  button.removeAttribute('data-copied');
+  button.removeAttribute('data-failed');
+  let message = ok ? 'Copied' : 'Copy failed';
+  if (message === lastCopyMsg) message += '\u00A0';
+  lastCopyMsg = message;
+  tip.textContent = '';
+  void button.offsetWidth;
+  button.setAttribute(ok ? 'data-copied' : 'data-failed', '');
+  requestAnimationFrame(() => { tip.textContent = message; });
+  copyTimers.set(button, setTimeout(() => {
+    button.removeAttribute('data-copied');
+    button.removeAttribute('data-failed');
+    tip.textContent = '';
+  }, 2000));
+}
+function legacyCopy(text) {
+  const prev = document.activeElement;
+  const field = Object.assign(document.createElement('textarea'), { value: text });
+  field.setAttribute('readonly', '');
+  field.style.cssText = 'position:fixed;inset-block-start:0;opacity:0';
+  document.body.append(field);
+  field.select();
+  try { return document.execCommand('copy'); }
+  finally { field.remove(); prev?.focus({ preventScroll: true }); }
+}
+async function copyFromTarget(button, target) {
+  const text = target.matches('input, textarea') ? target.value : target.textContent.trim();
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    reportCopy(button, true);
+  } catch {
+    reportCopy(button, legacyCopy(text));
+  }
+}
+if ('CommandEvent' in window) {
+  document.addEventListener('command', event => {
+    if (event.command === '--copy') copyFromTarget(event.source, event.target);
+  }, true);
+} else {
+  document.addEventListener('click', event => {
+    if (event.defaultPrevented) return;
+    const button = event.target.closest('button[command="--copy"]');
+    if (!button) return;
+    const target = document.getElementById(button.getAttribute('commandfor'));
+    if (target) copyFromTarget(button, target);
+  });
 }
 
 // ---------------- boot ----------------
@@ -1152,11 +1705,20 @@ currentLevel = sim.level;
 refreshMenuProgress();
 requestAnimationFrame(frame);
 
+// Auto-open race lobby when loaded from a ?room=CODE invite link
+const urlRoomCode = normalizeRoomCode(new URLSearchParams(window.location.search).get('room'));
+if (urlRoomCode) {
+  openRaceLobby({ prefillCode: urlRoomCode });
+}
+
 // debug/testing handle (stepSeconds drives the sim synchronously — used by
 // automated playtests where rAF is throttled in an occluded window)
 window.BBB = {
   get sim() { return sim; },
   get level() { return currentLevel; },
+  get raceRoom() { return raceRoom; },
+  get raceClient() { return raceClient; },
+  openRaceLobby,
   startLevel, launchSim, setAim, LEVELS, levelById,
   setLoadout(alloc) { applyAllocation(alloc); return sim ? { pending: sim.pending, cost: sim.burstCost, budget: sim.burstBudget, counts: sim.loadout.counts } : null; },
   getLoadout() { return { allocation: { ...uiAllocation }, counts: sim ? sim.loadout.counts : null }; },

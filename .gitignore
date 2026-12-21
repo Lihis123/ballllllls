@@ -13,3 +13,5 @@ ios/App/Pods/
 ios/App/build/
 .DS_Store
 *.log
+.wrangler/
+assets/generated/
