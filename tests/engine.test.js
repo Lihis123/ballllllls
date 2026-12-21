@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createSimulation, launch, stepSimulation, simulate, damageBlock,
-  previewTrajectory, remainingDestructible, BALL_SPEED, FIELD_W,
+  previewTrajectory, remainingDestructible, BALL_SPEED, FIELD_W, MAX_AIM_DEG,
 } from '../src/engine.js';
 import { LEVELS } from '../src/levels.js';
 
@@ -292,6 +292,20 @@ test('aim preview follows portals and reports first hit', () => {
   assert.ok(info.firstHit && info.firstHit.gid === 1, `firstHit=${info.firstHit?.gid}`);
   const jump = pts.some((p, i) => i > 0 && Math.hypot(p.x - pts[i - 1].x, p.y - pts[i - 1].y) > 100);
   assert.ok(jump, 'preview polyline should contain a portal teleport jump');
+});
+
+test('aim angle is capped: extreme launches clamp to ±MAX_AIM_DEG', () => {
+  assert.equal(MAX_AIM_DEG, 60);
+  const sim = createSimulation(LEVELS[0], { seed: 1 });
+  assert.ok(launch(sim, 90));
+  assert.equal(sim.aimAngle, MAX_AIM_DEG);
+  const sim2 = createSimulation(LEVELS[0], { seed: 1 });
+  launch(sim2, -90);
+  assert.equal(sim2.aimAngle, -MAX_AIM_DEG);
+  // Preview at an extreme input equals preview at the cap (player can't cheat the guide either)
+  const a = previewTrajectory(sim.blocks, 90);
+  const b = previewTrajectory(sim.blocks, MAX_AIM_DEG);
+  assert.deepEqual(a, b);
 });
 
 test('burst fans across a narrow cone; first ball stays on the aim line', () => {

@@ -13,6 +13,10 @@ export const BALL_SPEED = 640;
 export const SHOOTER = { x: FIELD_W / 2, y: 932 };
 export const MAX_BALLS_ALIVE = 220;
 export const MAX_TOTAL_BALLS = 900;
+// Aim limit (degrees from straight-up): near-horizontal shots (±65–78°) are
+// banned — they ricochet through whole rows and trivialize aiming. ±60°
+// still allows steep banks but every shot must travel meaningfully upward.
+export const MAX_AIM_DEG = 60;
 // Burst cone: per-ball angle offsets (degrees) around the aim angle, cycled
 // deterministically. Index 0 is 0 so the previewed first ball is exact.
 export const BURST_SPREAD_DEG = [0, -1.1, 1.1, -2.2, 2.2, -3.3, 3.3, -4.4, 4.4];
@@ -98,7 +102,7 @@ export function remainingDestructible(sim) {
 export function launch(sim, angleDeg) {
   if (sim.phase !== 'aim') return false;
   sim.phase = 'firing';
-  sim.aimAngle = clamp(angleDeg, -78, 78);
+  sim.aimAngle = clamp(angleDeg, -MAX_AIM_DEG, MAX_AIM_DEG);
   sim.spawnTimer = 0;
   sim.events.push({ kind: 'launch', angle: sim.aimAngle });
   return true;
@@ -628,7 +632,7 @@ export function stepSimulation(sim, dt) {
       while (sim.spawnTimer <= 0 && sim.pending > 0) {
         sim.spawnTimer += 0.085;
         const spread = BURST_SPREAD_DEG[sim.spawnSeq % BURST_SPREAD_DEG.length];
-        const v = degFromUp(clamp(sim.aimAngle + spread, -78, 78));
+        const v = degFromUp(clamp(sim.aimAngle + spread, -MAX_AIM_DEG, MAX_AIM_DEG));
         const off = (sim.spawnSeq % 5 - 2) * 3.2;
         const px = -v.vy / BALL_SPEED, py = v.vx / BALL_SPEED;
         spawnBall(sim, SHOOTER.x + px * off, SHOOTER.y + py * off, v.vx, v.vy, { silent: false });
@@ -694,7 +698,7 @@ export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null)
   for (const b of blocks) if (b.alive) clone.set(b.uid, { hp: b.hp, shield: b.shield || 0, cycle: b.cycleIdx || 0, alive: true });
   const solid = blocks.filter(b => b.alive && !b.def.fx.gate && !b.def.fx.portal);
   const portals = blocks.filter(b => b.alive && b.def.fx.portal);
-  let { vx, vy } = degFromUp(clamp(angleDeg, -78, 78));
+  let { vx, vy } = degFromUp(clamp(angleDeg, -MAX_AIM_DEG, MAX_AIM_DEG));
   let x = SHOOTER.x, y = SHOOTER.y;
   const pts = [{ x, y }];
   const h = 1 / 120;

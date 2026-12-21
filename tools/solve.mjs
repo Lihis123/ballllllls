@@ -10,7 +10,7 @@ const step = Number(process.argv[4] || 2);
 for (const lvl of LEVELS.filter(l => l.id >= from && l.id <= to)) {
   const wins = [];
   let best = null;
-  for (let a = -75; a <= 75; a += step) {
+  for (let a = -60; a <= 60; a += step) {
     const sim = simulate(lvl, a, { maxTime: 35 });
     const rem = remainingDestructible(sim);
     if (sim.result === 'win') wins.push(+a.toFixed(1));

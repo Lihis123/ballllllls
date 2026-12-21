@@ -4,7 +4,7 @@ import { BLOCKS, BLOCK_MAP, FAMILIES } from './blocks.js';
 import { LEVELS, levelById, generateEndless } from './levels.js';
 import {
   createSimulation, launch, stepSimulation, previewTrajectory, remainingDestructible,
-  FIELD_W, FIELD_H, CELL, GRID_TOP, BALL_R, SHOOTER, clamp,
+  FIELD_W, FIELD_H, CELL, GRID_TOP, BALL_R, SHOOTER, clamp, MAX_AIM_DEG,
 } from './engine.js';
 
 const $ = id => document.getElementById(id);
@@ -285,7 +285,7 @@ function openScreen(id) {
 
 // ---------------- aiming / input ----------------
 function setAim(deg) {
-  aimAngle = clamp(deg, -78, 78);
+  aimAngle = clamp(deg, -MAX_AIM_DEG, MAX_AIM_DEG);
   if (sim && sim.phase === 'firing') return;
   $('aim-slider').value = aimAngle;
   $('aim-readout').textContent = `${Math.round(aimAngle)}°`;
@@ -304,6 +304,9 @@ canvas.addEventListener('pointercancel', () => { dragging = false; });
 canvas.addEventListener('contextmenu', e => e.preventDefault());
 function aimFromPointer(e) {
   const p = toLogical(e.clientX, e.clientY);
+  // Dead-zone around the turret: pointer positions very close to the shooter
+  // swing the raw angle wildly, so ignore them (keep the previous aim).
+  if (Math.hypot(p.x - SHOOTER.x, p.y - SHOOTER.y) < 70) return;
   setAim((Math.atan2(p.x - SHOOTER.x, -(p.y - SHOOTER.y)) * 180) / Math.PI);
 }
 $('aim-slider').addEventListener('input', e => setAim(+e.target.value));

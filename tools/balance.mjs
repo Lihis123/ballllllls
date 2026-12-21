@@ -1,4 +1,4 @@
-// Balance report: for each level, what fraction of aim angles (-75..75 step2)
+// Balance report: for each level, what fraction of aim angles (-60..60 step2)
 // win in ONE burst? That fraction is the human difficulty tolerance:
 // a level is fair when a good chunk of reasonable aims succeed.
 // Targets: L1-5 >=30% | L6-15 >=22% | L16-25 >=16% | L26-35 >=12%
@@ -13,7 +13,7 @@ const target = id => id <= 5 ? 30 : id <= 15 ? 22 : id <= 25 ? 16 : 12;
 for (const lvl of LEVELS.filter(l => l.id >= from && l.id <= to)) {
   const wins = [];
   let bestRem = Infinity;
-  for (let a = -75; a <= 75; a += step) {
+  for (let a = -60; a <= 60; a += step) {
     const sim = simulate(lvl, a, { maxTime: 30 });
     if (sim.result === 'win') wins.push(a);
     bestRem = Math.min(bestRem, remainingDestructible(sim));
@@ -23,8 +23,8 @@ for (const lvl of LEVELS.filter(l => l.id >= from && l.id <= to)) {
     if (i === 0 || wins[i] - wins[i - 1] !== step) cur = [wins[i]]; else cur.push(wins[i]);
     if (cur.length > best.length) best = [...cur];
   }
-  const pct = Math.round((wins.length / 76) * 100);
+  const pct = Math.round((wins.length / 61) * 100);
   const tgt = target(lvl.id);
   const hpTotal = lvl.rows.flat().filter(t => t !== '.').reduce((s, t) => { const d = BLOCK_MAP[+t]; return s + (d.utility ? 0 : d.hp + (d.fx.shield || 0)); }, 0);
-  console.log(`L${lvl.id} ${lvl.name}: burst=${lvl.burst} hp~${hpTotal} win%=${pct} (${wins.length}/76) target>=${tgt}% run=${best.length ? `[${best[0]}..${best[best.length-1]}]` : 'none'} ${pct >= tgt ? 'OK' : '<<<< TOO HARD'}${wins.length ? '' : ` bestRem=${bestRem}`}`);
+  console.log(`L${lvl.id} ${lvl.name}: burst=${lvl.burst} hp~${hpTotal} win%=${pct} (${wins.length}/61) target>=${tgt}% run=${best.length ? `[${best[0]}..${best[best.length-1]}]` : 'none'} ${pct >= tgt ? 'OK' : '<<<< TOO HARD'}${wins.length ? '' : ` bestRem=${bestRem}`}`);
 }

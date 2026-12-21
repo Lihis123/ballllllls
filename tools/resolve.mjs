@@ -11,7 +11,7 @@ const failures = [];
 for (const lvl of LEVELS) {
   const wins = [];
   let bestRem = Infinity, bestA = 0;
-  for (let a = -75; a <= 75; a += step) {
+  for (let a = -60; a <= 60; a += step) {
     const sim = simulate(lvl, a, { maxTime: 30 });
     if (sim.result === 'win') wins.push(Math.round(a));
     const rem = remainingDestructible(sim);

@@ -1,10 +1,10 @@
 // 30 campaign levels. Rows are 9 columns; '.' = empty, number = block id.
-// solutionAngle (degrees from straight-up, -78..78) is a *designer-verified*
+// solutionAngle (degrees from straight-up, -60..60) is a *designer-verified*
 // winning angle found by tools/solve.mjs and asserted by the test suite —
 // it is never shown to the player as the answer (only a vague hint after fails).
 
 // Verified winning angles (tools/solve.mjs sweep; asserted in tests).
-const SOL = { 1: -55, 2: -63, 3: -31, 4: 51, 5: -59, 6: -65, 7: -67, 8: 57, 9: -63, 10: -67, 11: 1, 12: 61, 13: 35, 14: -61, 15: -65, 16: -61, 17: 71, 18: -67, 19: 71, 20: -63, 21: -59, 22: -63, 23: -63, 24: -55, 25: -57, 26: 31, 27: -65, 28: -57, 29: 37, 30: 43, 31: 1, 32: 1, 33: 27, 34: 63, 35: -49 };
+const SOL = { 1: -46, 2: -52, 3: -36, 4: -56, 5: -50, 6: -34, 7: 52, 8: 54, 9: 56, 10: -56, 11: 0, 12: -56, 13: 38, 14: -52, 15: 48, 16: -58, 17: -54, 18: -54, 19: -36, 20: 56, 21: 54, 22: 38, 23: -58, 24: -2, 25: -34, 26: 32, 27: -28, 28: 40, 29: -34, 30: 36, 31: 0, 32: 0, 33: -28, 34: -36, 35: -48 };
 const L = (id, name, sub, hint, burst, rows) => ({
   id, name, sub, hint, burst, solutionAngle: SOL[id] ?? 0,
   rows: rows.map(r => r.trim().split(/\s+/)),
@@ -29,7 +29,7 @@ export const LEVELS = [
     '. 4 . . . . . . .',
     '1 1 1 1 . 1 1 1 1',
   ]),
-  L(3, 'TNT Lesson', 'Red barrels go boom', 'Hit the TNT twice, then let the chain work.', 9, [
+  L(3, 'TNT Lesson', 'Red barrels go boom', 'Hit the TNT twice, then let the chain work.', 13, [
     '. . . . . . . . .',
     '. 1 1 1 1 1 1 1 .',
     '. 1 . 13 . 13 . 1 .',
@@ -56,7 +56,7 @@ export const LEVELS = [
     '. . . . 41 . . . .',
     '. 1 . 1 . 1 . 1 .',
   ]),
-  L(7, 'Gatekeeper', 'Through the gate, twice as many', 'Duo Gates clone passing balls.', 8, [
+  L(7, 'Gatekeeper', 'Through the gate, twice as many', 'Duo Gates clone passing balls.', 12, [
     '. 1 1 1 1 1 1 1 .',
     '. 4 4 4 4 4 4 4 .',
     '. . . 51 . 51 . . .',
@@ -86,7 +86,7 @@ export const LEVELS = [
     '. 12 . 12 . 12 . 12 .',
     '. 1 1 1 1 1 1 1 .',
   ]),
-  L(12, 'Row Rocket', 'Sideways thinking', 'Rocket Blocks blast whole rows.', 24, [
+  L(12, 'Row Rocket', 'Sideways thinking', 'Rocket Blocks blast whole rows.', 30, [
     '. 4 4 4 4 4 4 4 .',
     '. 16 . . 5 . . 16 .',
     '. 1 1 1 1 1 1 1 .',
@@ -104,7 +104,7 @@ export const LEVELS = [
     '. 4 4 4 . 4 4 4 .',
     '. 1 . 1 . 1 . 1 .',
   ]),
-  L(15, 'Magnet Trouble', 'Fields bend fate', 'Magnets snap ball angles — plan around them.', 36, [
+  L(15, 'Magnet Trouble', 'Fields bend fate', 'Magnets snap ball angles — plan around them.', 44, [
     '. . 8 . . . 8 . .',
     '. 73 . . . . . 73 .',
     '. . . 8 . 8 . . .',
@@ -117,13 +117,13 @@ export const LEVELS = [
     '. 4 4 4 4 4 4 4 .',
     '. . . 22 . 22 . . .',
   ]),
-  L(17, 'Cluster Luck', 'Delayed boom', 'Cluster bombs detonate twice. Be patient.', 12, [
+  L(17, 'Cluster Luck', 'Delayed boom', 'Cluster bombs detonate twice. Be patient.', 16, [
     '. 4 4 4 4 4 4 4 .',
     '. . 15 . . . 15 . .',
     '. 13 . . 13 . . 13 .',
     '. 1 1 . 1 1 . 1 1',
   ]),
-  L(18, 'Column Mortar', 'Vertical answers', 'Mortar Blocks blast whole columns.', 32, [
+  L(18, 'Column Mortar', 'Vertical answers', 'Mortar Blocks blast whole columns.', 40, [
     '. . . 17 . 17 . . .',
     '. 6 . 4 4 4 . 6 .',
     '. 6 . 4 . 4 . 6 .',
@@ -137,7 +137,7 @@ export const LEVELS = [
     '. 24 . 24 . 24 . 24 .',
     '. 1 1 1 1 1 1 1 .',
   ]),
-  L(20, 'Phasing', 'Now you see it…', 'Phase blocks are ghostly half the time.', 26, [
+  L(20, 'Phasing', 'Now you see it…', 'Phase blocks are ghostly half the time.', 36, [
     '. 94 . 94 . 94 . 94 .',
     '. 8 . 8 . 8 . 8 .',
     '. . . 29 . 29 . . .',

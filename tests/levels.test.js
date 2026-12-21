@@ -10,7 +10,7 @@ test('35 levels, ids 1..35, structurally valid', () => {
   for (const l of LEVELS) {
     assert.ok(l.burst >= 1 && l.burst <= 80, `L${l.id} burst`);
     assert.ok(l.hint.length > 10, `L${l.id} hint`);
-    assert.ok(l.solutionAngle >= -78 && l.solutionAngle <= 78, `L${l.id} angle`);
+    assert.ok(l.solutionAngle >= -60 && l.solutionAngle <= 60, `L${l.id} angle`);
     let destructible = 0;
     for (const row of l.rows) {
       assert.equal(row.length, 9, `L${l.id} row width`);
