@@ -1,16 +1,32 @@
-// Pure multiplayer race room state machine (directly unit-testable with node:test).
+// Pure multiplayer room state machine (directly unit-testable with node:test).
+// Supports Race (legacy first-finisher) plus Score Rush, Gauntlet, Target
+// Hunt, Endless Duel and Forge Duel. The default config is Race, and
+// recordLevelCleared keeps its exact legacy semantics for race rooms.
 import {
   COURSE_MODES,
   DEFAULT_RACE_LEVELS,
+  GAME_MODES,
+  GAUNTLET_BUDGET_OPTIONS,
+  LOADOUT_PRESET_IDS,
   MAX_RACE_LEVELS,
   MAX_ROOM_PLAYERS,
   MIN_RACE_LEVELS,
   PLAYER_COLORS,
   TOTAL_CAMPAIGN_LEVELS,
   buildRaceLevelIds,
+  buildTargetLevelIds,
   hashSeedString,
   sanitizePlayerName,
+  sortModeStandings,
 } from './protocol.js';
+import {
+  FORGE_DEFENSE_POINTS,
+  FORGE_MAX_ATTEMPTS,
+  GAUNTLET_LIVES,
+  forgeClearBonus,
+  targetLevelIds,
+  validateForgeBoard,
+} from '../modes.js';
 
 export const ROOM_STALE_MS = 6 * 60 * 60 * 1000;
 
@@ -19,13 +35,16 @@ export function createInitialRoom(roomCode, now = Date.now()) {
     roomCode,
     initialized: true,
     createdAt: now,
-    status: 'LOBBY', // 'LOBBY' | 'RACING' | 'FINISHED'
+    status: 'LOBBY', // 'LOBBY' | 'FORGING' | 'RACING' | 'FINISHED'
     hostId: '',
     config: {
+      gameMode: 'race',
       levelCount: DEFAULT_RACE_LEVELS,
       courseMode: 'campaign',
       startLevel: 1,
       seedRaw: '',
+      budgetPct: 75,
+      loadoutPreset: 'standard',
     },
     race: null,
     players: [],
@@ -42,8 +61,42 @@ export function isRoomActiveForCollision(room, now = Date.now()) {
   );
 }
 
+export function stageCountForRoom(room) {
+  const race = room?.race;
+  if (!race) return 0;
+  const gm = race.gameMode || room.config?.gameMode || 'race';
+  if (gm === 'forge-duel') {
+    const n = Array.isArray(race.playerIds) ? race.playerIds.length : 0;
+    return n <= 1 ? n : n - 1; // break every other player's board once (solo: own board)
+  }
+  if (gm === 'endless-duel') return 0; // depths are unbounded
+  return Array.isArray(race.levelIds) ? race.levelIds.length : 0;
+}
+
+function publicForgeBoards(room) {
+  const race = room.race;
+  if (!race || race.gameMode !== 'forge-duel') return null;
+  if (Array.isArray(race.forgeBoards) && (room.status === 'RACING' || room.status === 'FINISHED')) {
+    return race.forgeBoards.map((b) => ({
+      ownerId: b.ownerId,
+      ownerName: b.ownerName,
+      burst: b.burst,
+      hpTotal: b.hpTotal,
+      rows: b.rows.map((r) => [...r]),
+    }));
+  }
+  if (room.status === 'FORGING') {
+    // Hide submitted boards until every builder is done.
+    return (race.playerIds || []).map((pid) => {
+      const p = room.players.find((x) => x.id === pid);
+      return { ownerId: pid, ownerName: p?.name || '', submitted: Boolean(p?.forgeSubmitted), rows: null };
+    });
+  }
+  return null;
+}
+
 export function toPublicRoom(room, serverNow = Date.now()) {
-  const elapsedMs = room.race
+  const elapsedMs = room.race && room.race.startedAt
     ? Math.max(0, (room.race.finishedAt ?? serverNow) - room.race.startedAt)
     : 0;
   return {
@@ -54,7 +107,11 @@ export function toPublicRoom(room, serverNow = Date.now()) {
     config: { ...room.config },
     race: room.race
       ? {
-          levelIds: [...room.race.levelIds],
+          gameMode: room.race.gameMode || room.config.gameMode || 'race',
+          levelIds: [...(room.race.levelIds || [])],
+          playerIds: [...(room.race.playerIds || [])],
+          stageCount: stageCountForRoom(room),
+          forgeBoards: publicForgeBoards(room),
           resolvedSeed: room.race.resolvedSeed,
           startedAt: room.race.startedAt,
           finishedAt: room.race.finishedAt,
@@ -72,7 +129,11 @@ export function toPublicRoom(room, serverNow = Date.now()) {
       isHost: p.id === room.hostId,
       completedLevels: p.completedLevels || 0,
       attempts: p.attempts || 0,
+      attemptsOnStage: p.stageAttempts || 0,
       score: p.score || 0,
+      lives: p.lives ?? GAUNTLET_LIVES,
+      eliminated: Boolean(p.eliminated),
+      forgeSubmitted: Boolean(p.forgeSubmitted),
       lastAdvanceMs: p.lastAdvanceMs || 0,
       finishMs: p.finishMs ?? null,
       finishRank: p.finishRank ?? null,
@@ -83,7 +144,12 @@ export function toPublicRoom(room, serverNow = Date.now()) {
 function resetPlayerRaceFields(player) {
   player.completedLevels = 0;
   player.attempts = 0;
+  player.stageAttempts = 0;
   player.score = 0;
+  player.lives = GAUNTLET_LIVES;
+  player.eliminated = false;
+  player.forgeBoard = null;
+  player.forgeSubmitted = false;
   player.lastAdvanceMs = 0;
   player.finishMs = null;
   player.finishRank = null;
@@ -130,7 +196,12 @@ export function joinRoomPlayer(room, { name, reconnectToken, makeId, now = Date.
     connected: true,
     completedLevels: 0,
     attempts: 0,
+    stageAttempts: 0,
     score: 0,
+    lives: GAUNTLET_LIVES,
+    eliminated: false,
+    forgeBoard: null,
+    forgeSubmitted: false,
     lastAdvanceMs: 0,
     finishMs: null,
     finishRank: null,
@@ -156,6 +227,9 @@ export function updateLobbyConfig(room, playerId, patch = {}) {
   }
 
   if (playerId === room.hostId) {
+    if (patch.gameMode !== undefined && GAME_MODES.includes(patch.gameMode)) {
+      room.config.gameMode = patch.gameMode;
+    }
     if (patch.levelCount !== undefined) {
       const n = Math.floor(Number(patch.levelCount));
       if (Number.isFinite(n)) {
@@ -174,9 +248,29 @@ export function updateLobbyConfig(room, playerId, patch = {}) {
     if (patch.seedRaw !== undefined) {
       room.config.seedRaw = String(patch.seedRaw ?? '').trim().slice(0, 32);
     }
+    if (patch.budgetPct !== undefined && GAUNTLET_BUDGET_OPTIONS.includes(Number(patch.budgetPct))) {
+      room.config.budgetPct = Number(patch.budgetPct);
+    }
+    if (patch.loadoutPreset !== undefined && LOADOUT_PRESET_IDS.includes(patch.loadoutPreset)) {
+      room.config.loadoutPreset = patch.loadoutPreset;
+    }
   }
 
   return { ok: true };
+}
+
+function buildStages(room, resolvedSeed) {
+  const gm = room.config.gameMode || 'race';
+  if (gm === 'endless-duel' || gm === 'forge-duel') return [];
+  if (gm === 'target-hunt') {
+    return buildTargetLevelIds({
+      levelCount: room.config.levelCount,
+      seed: resolvedSeed,
+      sorted: room.config.courseMode === 'escalating',
+      targetLevelIds: targetLevelIds(),
+    });
+  }
+  return buildRaceLevelIds({ ...room.config, seed: resolvedSeed });
 }
 
 export function startRace(
@@ -202,12 +296,31 @@ export function startRace(
   }
 
   const resolvedSeed = hashSeedString(room.config.seedRaw, randomSeedFn());
-  const levelIds = buildRaceLevelIds({ ...room.config, seed: resolvedSeed });
-
+  const gameMode = GAME_MODES.includes(room.config.gameMode) ? room.config.gameMode : 'race';
+  const playerIds = room.players.map((p) => p.id);
   for (const p of room.players) resetPlayerRaceFields(p);
+
+  if (gameMode === 'forge-duel') {
+    room.status = 'FORGING';
+    room.race = {
+      gameMode,
+      levelIds: [],
+      playerIds,
+      forgeBoards: null,
+      resolvedSeed,
+      startedAt: null,
+      finishedAt: null,
+      winnerId: null,
+    };
+    return { ok: true };
+  }
+
   room.status = 'RACING';
   room.race = {
-    levelIds,
+    gameMode,
+    levelIds: buildStages(room, resolvedSeed),
+    playerIds,
+    forgeBoards: null,
     resolvedSeed,
     startedAt: now,
     finishedAt: null,
@@ -216,10 +329,72 @@ export function startRace(
   return { ok: true };
 }
 
-export function recordLevelCleared(
+function assignedForgeOwner(room, breaker, stageIndex = breaker.completedLevels) {
+  const ids = room.race?.playerIds || room.players.map((p) => p.id);
+  const idx = ids.indexOf(breaker.id);
+  if (idx < 0 || ids.length === 0) return null;
+  const ownerId = ids[(idx + 1 + Math.max(0, Math.floor(stageIndex) || 0)) % ids.length];
+  return room.players.find((p) => p.id === ownerId) || null;
+}
+
+function finishRoom(room, now, winnerId) {
+  const winner = room.players.find((p) => p.id === winnerId);
+  room.status = 'FINISHED';
+  room.race.winnerId = winnerId;
+  room.race.finishedAt = now;
+  if (winner) {
+    winner.finishRank = 1;
+    if (winner.finishMs == null && room.race.startedAt != null) {
+      winner.finishMs = Math.max(0, now - room.race.startedAt);
+    }
+  }
+  // Ensure a connected player holds host controls for rematch
+  if (!room.players.some((p) => p.id === room.hostId && p.connected)) {
+    const nextHost = room.players.find((p) => p.connected);
+    if (nextHost) room.hostId = nextHost.id;
+  }
+  return true;
+}
+
+function maybeFinishRoom(room, now) {
+  if (!room || room.status !== 'RACING' || !room.race) return false;
+  const gm = room.race.gameMode || 'race';
+  const connected = room.players.filter((p) => p.connected);
+  const winnerByStandings = () => sortModeStandings(room.players, gm)[0]?.id || '';
+
+  if (gm === 'race' || gm === 'target-hunt') {
+    const finisher = room.players.find(
+      (p) => p.completedLevels >= room.race.levelIds.length && room.race.levelIds.length > 0,
+    );
+    if (!finisher) return false;
+    finisher.finishMs = Math.max(0, now - room.race.startedAt);
+    return finishRoom(room, now, finisher.id);
+  }
+  if (gm === 'score-rush') {
+    const total = room.race.levelIds.length;
+    if (total === 0 || connected.length === 0) return false;
+    if (!connected.every((p) => p.completedLevels >= total)) return false;
+    return finishRoom(room, now, winnerByStandings());
+  }
+  if (gm === 'forge-duel') {
+    const total = stageCountForRoom(room);
+    if (total === 0 || connected.length === 0) return false;
+    if (!connected.every((p) => p.completedLevels >= total)) return false;
+    return finishRoom(room, now, winnerByStandings());
+  }
+  // gauntlet / endless-duel: ends when at most one connected player is alive
+  // and at least one elimination has happened.
+  const alive = connected.filter((p) => !p.eliminated);
+  const anyEliminated = room.players.some((p) => p.eliminated);
+  if (!anyEliminated || alive.length > 1) return false;
+  if (alive.length === 1 && room.players.length > 1) return finishRoom(room, now, alive[0].id);
+  return finishRoom(room, now, winnerByStandings());
+}
+
+export function recordAttemptResult(
   room,
   playerId,
-  { stageIndex, score = 0, attemptsDelta = 1 } = {},
+  { stageIndex, outcome = 'cleared', score = 0, attemptsDelta = 1 } = {},
   now = Date.now(),
 ) {
   if (!room || room.status !== 'RACING' || !room.race) {
@@ -227,43 +402,141 @@ export function recordLevelCleared(
   }
   const player = room.players.find((p) => p.id === playerId);
   if (!player) return { ok: false, error: 'Unknown player.' };
-
+  if (outcome !== 'cleared' && outcome !== 'failed') {
+    return { ok: false, error: 'Invalid outcome.' };
+  }
   const idx = Math.floor(Number(stageIndex));
   if (!Number.isFinite(idx) || idx < 0) {
     return { ok: false, error: 'Invalid stage index.' };
   }
+  if (player.eliminated || (player.finishRank !== null && player.finishRank !== undefined)) {
+    return { ok: true, advanced: false, finishedRace: false, eliminated: Boolean(player.eliminated), player };
+  }
   if (idx < player.completedLevels) {
-    return { ok: true, advanced: false, finishedRace: false, player };
+    return { ok: true, advanced: false, finishedRace: false, eliminated: false, player };
   }
   if (idx !== player.completedLevels) {
     return { ok: false, error: 'Out-of-order stage report.' };
   }
 
-  player.completedLevels += 1;
-  player.score += Math.max(0, Math.min(10_000_000, Math.floor(Number(score) || 0)));
-  player.attempts += Math.max(1, Math.min(999, Math.floor(Number(attemptsDelta) || 1)));
+  const gm = room.race.gameMode || 'race';
+  const addAttempts = Math.max(1, Math.min(999, Math.floor(Number(attemptsDelta) || 1)));
   const elapsed = Math.max(0, now - room.race.startedAt);
-  player.lastAdvanceMs = elapsed;
+  player.attempts += addAttempts;
+  player.stageAttempts += addAttempts;
+  player.score += Math.max(0, Math.min(10_000_000, Math.floor(Number(score) || 0)));
 
-  if (player.completedLevels >= room.race.levelIds.length) {
-    player.finishMs = elapsed;
-    player.finishRank = 1;
-    room.race.winnerId = player.id;
-    room.race.finishedAt = now;
-    room.status = 'FINISHED';
-    // Ensure a connected player holds host controls for rematch
-    if (!room.players.some((p) => p.id === room.hostId && p.connected)) {
-      const nextHost = room.players.find((p) => p.connected);
-      if (nextHost) room.hostId = nextHost.id;
+  let advanced = false;
+  const advance = () => {
+    player.completedLevels += 1;
+    player.stageAttempts = 0;
+    player.lastAdvanceMs = elapsed;
+    advanced = true;
+  };
+
+  if (gm === 'forge-duel' && outcome === 'cleared') {
+    player.score += forgeClearBonus(player.stageAttempts);
+    advance();
+  } else if (gm === 'score-rush') {
+    advance(); // win or lose, the board is done (exactly one burst)
+  } else if (gm === 'gauntlet') {
+    if (outcome === 'cleared') {
+      advance();
+    } else {
+      player.lives = Math.max(0, (player.lives ?? GAUNTLET_LIVES) - addAttempts);
+      if (player.lives <= 0) {
+        player.eliminated = true;
+        player.lastAdvanceMs = elapsed;
+      }
     }
-    return { ok: true, advanced: true, finishedRace: true, player };
+  } else if (gm === 'endless-duel') {
+    if (outcome === 'cleared') {
+      advance();
+    } else {
+      player.eliminated = true;
+      player.lastAdvanceMs = elapsed;
+    }
+  } else if (gm === 'forge-duel') {
+    // failed: breaker keeps retrying until the attempt cap, then the board
+    // counts as defended and the builder is paid.
+    if (player.stageAttempts >= FORGE_MAX_ATTEMPTS) {
+      const owner = assignedForgeOwner(room, player, idx);
+      if (owner && owner.id !== player.id) owner.score += FORGE_DEFENSE_POINTS;
+      advance();
+    }
+  } else {
+    // race / target-hunt: only a clear advances.
+    if (outcome === 'cleared') advance();
   }
 
-  return { ok: true, advanced: true, finishedRace: false, player };
+  const finishedRace = maybeFinishRoom(room, now);
+  return { ok: true, advanced, finishedRace, eliminated: Boolean(player.eliminated), player };
+}
+
+export function recordLevelCleared(
+  room,
+  playerId,
+  { stageIndex, score = 0, attemptsDelta = 1 } = {},
+  now = Date.now(),
+) {
+  return recordAttemptResult(room, playerId, { stageIndex, outcome: 'cleared', score, attemptsDelta }, now);
+}
+
+export function recordLevelFailed(
+  room,
+  playerId,
+  { stageIndex, score = 0, attemptsDelta = 1 } = {},
+  now = Date.now(),
+) {
+  return recordAttemptResult(room, playerId, { stageIndex, outcome: 'failed', score, attemptsDelta }, now);
+}
+
+function maybeStartForge(room, now = Date.now()) {
+  if (!room || room.status !== 'FORGING' || !room.race) return false;
+  const connected = room.players.filter((p) => p.connected);
+  if (connected.length === 0 || !connected.every((p) => p.forgeSubmitted && p.forgeBoard)) return false;
+  const boards = (room.race.playerIds || [])
+    .map((pid) => room.players.find((p) => p.id === pid))
+    .filter((p) => p && p.forgeBoard)
+    .map((p) => ({
+      ownerId: p.id,
+      ownerName: p.name,
+      burst: p.forgeBoard.burst,
+      hpTotal: p.forgeBoard.hpTotal,
+      rows: p.forgeBoard.rows.map((r) => [...r]),
+    }));
+  if (boards.length !== (room.race.playerIds || []).length) return false;
+  room.race.forgeBoards = boards;
+  room.race.startedAt = now;
+  room.status = 'RACING';
+  for (const p of room.players) p.stageAttempts = 0;
+  return true;
+}
+
+export function submitForgeBoard(room, playerId, rows, now = Date.now()) {
+  if (!room || room.status !== 'FORGING' || !room.race) {
+    return { ok: false, error: 'Not in the forging phase.' };
+  }
+  const player = room.players.find((p) => p.id === playerId);
+  if (!player) return { ok: false, error: 'Unknown player.' };
+  const verdict = validateForgeBoard(rows);
+  if (!verdict.ok) {
+    return { ok: false, error: `Invalid board: ${verdict.errors.join(' ')}` };
+  }
+  player.forgeBoard = {
+    rows: verdict.rows,
+    burst: verdict.burst,
+    hpTotal: verdict.hpTotal,
+    ownerId: player.id,
+    ownerName: player.name,
+  };
+  player.forgeSubmitted = true;
+  const started = maybeStartForge(room, now);
+  return { ok: true, started };
 }
 
 export function returnToLobby(room, playerId) {
-  if (!room || (room.status !== 'FINISHED' && room.status !== 'RACING')) {
+  if (!room || (room.status !== 'FINISHED' && room.status !== 'RACING' && room.status !== 'FORGING')) {
     return { ok: false, error: 'Already in lobby.' };
   }
   if (playerId !== room.hostId) {
@@ -285,18 +558,32 @@ export function handlePlayerDisconnect(room, playerId, { explicitLeave = false }
   const idx = room.players.findIndex((p) => p.id === playerId);
   if (idx === -1) return { changed: false };
 
-  if (room.status === 'LOBBY') {
+  if (room.status === 'LOBBY' || room.status === 'FORGING') {
     room.players.splice(idx, 1);
+    if (room.race && Array.isArray(room.race.playerIds)) {
+      room.race.playerIds = room.race.playerIds.filter((id) => id !== playerId);
+    }
     if (room.hostId === playerId) {
       room.hostId = room.players[0]?.id ?? '';
       if (room.players[0]) room.players[0].ready = true;
+    }
+    if (room.status === 'FORGING' && room.players.length === 0) {
+      room.status = 'LOBBY';
+      room.race = null;
+    } else if (room.status === 'FORGING') {
+      maybeStartForge(room);
     }
     return { changed: true };
   }
 
   const player = room.players[idx];
   player.connected = false;
-  if (explicitLeave) player.reconnectToken = '';
+  if (explicitLeave) {
+    player.eliminated = true;
+    player.reconnectToken = '';
+  }
+
+  if (room.status === 'RACING') maybeFinishRoom(room, Date.now());
 
   if (room.hostId === playerId && (room.status === 'FINISHED' || explicitLeave)) {
     const nextHost = room.players.find((p) => p.connected);

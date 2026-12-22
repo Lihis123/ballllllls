@@ -6,9 +6,11 @@ import {
   handlePlayerDisconnect,
   isRoomActiveForCollision,
   joinRoomPlayer,
-  recordLevelCleared,
+  recordAttemptResult,
   returnToLobby,
+  stageCountForRoom,
   startRace,
+  submitForgeBoard,
   toPublicRoom,
   updateLobbyConfig,
 } from '../src/net/roomLogic.js';
@@ -240,9 +242,11 @@ export class RaceRoom extends DurableObject {
       return;
     }
 
-    if (parsed.type === 'level_cleared') {
-      const res = recordLevelCleared(room, att.playerId, {
+    if (parsed.type === 'level_cleared' || parsed.type === 'attempt_result') {
+      const outcome = parsed.type === 'level_cleared' ? 'cleared' : (parsed.outcome === 'failed' ? 'failed' : 'cleared');
+      const res = recordAttemptResult(room, att.playerId, {
         stageIndex: parsed.stageIndex,
+        outcome,
         score: parsed.score,
         attemptsDelta: parsed.attemptsDelta,
       });
@@ -250,21 +254,37 @@ export class RaceRoom extends DurableObject {
         this.sendToSocket(ws, { type: 'error', message: res.error });
         return;
       }
-      if (res.advanced) {
-        await this.saveRoom();
-        this.broadcast({
-          type: 'room_state',
-          room: toPublicRoom(room),
-          event: {
-            kind: res.finishedRace ? 'race_finished' : 'player_advance',
-            playerId: att.playerId,
-            playerName: res.player.name,
-            color: res.player.color,
-            completedLevels: res.player.completedLevels,
-            totalLevels: room.race.levelIds.length,
-          },
-        });
+      await this.saveRoom();
+      this.broadcast({
+        type: 'room_state',
+        room: toPublicRoom(room),
+        event: {
+          kind: res.finishedRace ? 'race_finished' : res.eliminated ? 'player_eliminated' : res.advanced ? 'player_advance' : 'player_failed',
+          playerId: att.playerId,
+          playerName: res.player.name,
+          color: res.player.color,
+          outcome,
+          eliminated: res.eliminated,
+          lives: res.player.lives,
+          completedLevels: res.player.completedLevels,
+          totalLevels: stageCountForRoom(room),
+        },
+      });
+      return;
+    }
+
+    if (parsed.type === 'submit_forge_board') {
+      const res = submitForgeBoard(room, att.playerId, parsed.rows);
+      if (!res.ok) {
+        this.sendToSocket(ws, { type: 'error', message: res.error });
+        return;
       }
+      await this.saveRoom();
+      this.broadcast({
+        type: 'room_state',
+        room: toPublicRoom(room),
+        event: { kind: res.started ? 'forge_complete' : 'forge_submitted', playerId: att.playerId },
+      });
       return;
     }
 

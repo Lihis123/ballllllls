@@ -90,3 +90,41 @@ assets:
     prompt: "sci-fi turret cannon on a round hover base, purple metal dome, long barrel with muzzle brake, cyan glowing ring around the base"
     preset: model-3d
     model: hunyuan3d-2.1
+  # --- multiplayer race finish posters (flux2-klein-4b) ---
+  - name: race-win-poster
+    prompt: "a triumphant sci-fi turret launching a golden victory fireworks fountain of blazing orange and cyan energy balls around a massive glowing 3D neon gold championship trophy cup floating in deep purple outer space, rainbow crystal cubes shattering into glittering confetti sparks, radiant golden god rays, vibrant neon arcade game key art, glossy 3D-rendered style, chunky beveled cubes, dramatic celebration composition, no text"
+    preset: concept-art
+    model: flux2-klein-4b
+  - name: race-lose-poster
+    prompt: "a battered smoking sci-fi turret powered down and tilted in deep purple outer space, dim flickering crimson and magenta warning sparks, cracked neon crystal cubes drifting slowly in zero gravity, a single orange energy ball fizzling out into dark purple smoke wisps, moody dramatic arcade defeat scene, vibrant neon arcade game key art, glossy 3D-rendered style, chunky beveled cubes, no text"
+    preset: concept-art
+    model: flux2-klein-4b
+  # --- multiplayer race finish videos (two-stage I2V with wan2.2-5b) ---
+  # Run with --image pointing at the approved poster PNG:
+  #   assetgen.cmd gen "<prompt>" --name race-win-video --preset video-clip --model wan2.2-5b --image C:\Muse\Ballllllls\assets\race-win-poster.png --set length=49
+  #   assetgen.cmd gen "<prompt>" --name race-lose-video --preset video-clip --model wan2.2-5b --image C:\Muse\Ballllllls\assets\race-lose-poster.png --set length=49
+  - name: race-win-video
+    prompt: "blazing golden orange and cyan energy balls erupt upward from the sci-fi turret like victory fireworks, the glowing neon gold championship trophy hovers and radiates pulsing golden light rays, colorful crystal cubes burst into sparkling confetti drifting across deep purple space, celebratory arcade animation, smooth dynamic camera push-in"
+    preset: video-clip
+    model: wan2.2-5b
+    params:
+      length: 49
+  - name: race-lose-video
+    prompt: "dark purple smoke curls slowly upward from the battered smoking turret barrel, dim crimson warning sparks sputter and flicker weakly, cracked glowing neon cubes drift lazily downward in zero gravity, dying orange embers fizzle out in deep space, somber arcade defeat animation, slow dramatic camera pull-back"
+    preset: video-clip
+    model: wan2.2-5b
+    params:
+      length: 49
+  # --- multiplayer race finish audio stingers (stable-audio-3) ---
+  - name: sfx-race-win
+    prompt: "epic triumphant arcade multiplayer victory fanfare, bright heroic synth brass fanfare chord, sparkling ascending chimes and celebratory firework burst, crisp video game win jingle"
+    preset: sfx
+    model: stable-audio-3
+    params:
+      duration: 4.0
+  - name: sfx-race-lose
+    prompt: "dramatic retro arcade defeat sound effect, descending synth power-down wah-wah trombone chord, short electrical sputter and low cosmic fade out, multiplayer game loss stinger"
+    preset: sfx
+    model: stable-audio-3
+    params:
+      duration: 4.0

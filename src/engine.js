@@ -76,7 +76,7 @@ function makeBlockInstance(sim, gid, col, row) {
   return b;
 }
 
-export function createSimulation(level, { seed = 1, loadout = null, allocation = null } = {}) {
+export function createSimulation(level, { seed = 1, loadout = null, allocation = null, targetGids = null } = {}) {
   const expanded = expandLoadout(level.burst, loadout ?? allocation);
   const sim = {
     level, seed, rng: mulberry32(seed * 7919 + level.id * 104729 + 13),
@@ -85,6 +85,9 @@ export function createSimulation(level, { seed = 1, loadout = null, allocation =
     spawnTimer: 0, spawnSeq: 0, phase: 'aim', aimAngle: 0, result: null,
     score: 0, combo: 0, comboTimer: 0, bestCombo: 0,
     destroyedCount: 0, totalDestructible: 0, unlocked: false,
+    // Target Hunt: when set, only blocks with these gids must die to win.
+    targetGids: targetGids ? [...targetGids] : (level.targetGids ? [...level.targetGids] : null),
+    totalTargets: 0,
     events: [], deathQueue: [], scheduled: [],
     // Burst loadout: level.burst is a point budget spent on ball types
     // (see balls.js). spawnQueue holds type ids in firing order; `pending`
@@ -110,7 +113,15 @@ export function createSimulation(level, { seed = 1, loadout = null, allocation =
       if (!b.utility) sim.totalDestructible++;
     });
   });
+  if (sim.targetGids) {
+    sim.totalTargets = sim.blocks.filter(b => !b.utility && sim.targetGids.includes(b.gid)).length;
+  }
   return sim;
+}
+
+export function remainingTargets(sim) {
+  if (!sim?.targetGids) return 0;
+  return sim.blocks.filter(b => b.alive && !b.utility && sim.targetGids.includes(b.gid)).length;
 }
 
 export function remainingDestructible(sim) {
@@ -764,9 +775,12 @@ export function stepSimulation(sim, dt) {
 
   // Win / fail evaluation.
   if (sim.phase === 'firing' || sim.phase === 'aim') {
-    if (remainingDestructible(sim) === 0 && sim.totalDestructible > 0) {
+    const cleared = sim.targetGids
+      ? (sim.totalTargets > 0 && remainingTargets(sim) === 0)
+      : (remainingDestructible(sim) === 0 && sim.totalDestructible > 0);
+    if (cleared) {
       sim.phase = 'done'; sim.result = 'win';
-      ev(sim, { kind: 'win', score: sim.score });
+      ev(sim, { kind: 'win', score: sim.score, target: !!sim.targetGids });
     } else if (sim.phase === 'firing' && sim.balls.length === 0 && sim.pending === 0 && sim.scheduled.length === 0) {
       const anyStatus = sim.blocks.some(b => b.alive && (b.burnT > 0 || b.poisonT > 0 || b.acidT > 0));
       if (!anyStatus || sim.time > MAX_SIM_TIME) {
@@ -781,8 +795,8 @@ export function stepSimulation(sim, dt) {
 }
 
 // Convenience: run a whole level headlessly at a fixed angle (solver + tests).
-export function simulate(level, angleDeg, { seed = 1, maxTime = 40, dt = 1 / 60, loadout = null, allocation = null } = {}) {
-  const sim = createSimulation(level, { seed, loadout, allocation });
+export function simulate(level, angleDeg, { seed = 1, maxTime = 40, dt = 1 / 60, loadout = null, allocation = null, targetGids = null } = {}) {
+  const sim = createSimulation(level, { seed, loadout, allocation, targetGids });
   launch(sim, angleDeg);
   let guard = 0;
   while (sim.phase !== 'done' && sim.time < maxTime && guard++ < maxTime / dt + 10) {

@@ -9,6 +9,18 @@ export const MIN_RACE_LEVELS = 1;
 export const MAX_RACE_LEVELS = 100;
 export const DEFAULT_RACE_LEVELS = 10;
 export const COURSE_MODES = ['campaign', 'escalating', 'random'];
+export const GAME_MODES = ['race', 'score-rush', 'gauntlet', 'target-hunt', 'endless-duel', 'forge-duel'];
+export const GAME_MODE_LABELS = {
+  race: 'Race',
+  'score-rush': 'Score Rush',
+  gauntlet: 'Gauntlet',
+  'target-hunt': 'Target Hunt',
+  'endless-duel': 'Endless Duel',
+  'forge-duel': 'Forge Duel',
+};
+// Mirrors PRESETS ids in src/balls.js (asserted in tests).
+export const LOADOUT_PRESET_IDS = ['standard', 'balanced', 'swarm', 'heavy', 'piercer', 'explosive', 'splitter', 'frost', 'ember'];
+export const GAUNTLET_BUDGET_OPTIONS = [50, 75, 100];
 export const PLAYER_COLORS = ['#5ce1ff', '#ffd23f', '#ff6b9d', '#63f5b2'];
 export const DEFAULT_RACE_SERVER_URL = 'https://ballllllls-race.ville-mannermaa.workers.dev';
 export const PUBLIC_GAME_URL = 'https://lihis123.github.io/ballllllls/';
@@ -98,6 +110,56 @@ export function buildRaceLevelIds({
   const picked = pool.slice(0, count);
   if (mode === 'escalating') picked.sort((a, b) => a - b);
   return picked;
+}
+
+// Seeded pick from an arbitrary id pool (used for Target Hunt level pools).
+export function pickSeededIds(pool, count, seed = 1, { sorted = false } = {}) {
+  const ids = [...new Set((pool || []).filter((n) => Number.isFinite(Number(n))))].map(Number);
+  const want = Math.max(0, Math.min(ids.length, clampInt(count ?? ids.length, 0, ids.length, ids.length)));
+  const rng = mulberry32((Number(seed) >>> 0) || 1);
+  for (let i = ids.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = ids[i]; ids[i] = ids[j]; ids[j] = tmp;
+  }
+  const picked = ids.slice(0, want);
+  if (sorted) picked.sort((a, b) => a - b);
+  return picked;
+}
+
+export function buildTargetLevelIds({ levelCount = 5, seed = 1, sorted = false, targetLevelIds = [] } = {}) {
+  return pickSeededIds(targetLevelIds, levelCount, seed, { sorted });
+}
+
+export function sortModeStandings(players, gameMode = 'race') {
+  const gm = GAME_MODES.includes(gameMode) ? gameMode : 'race';
+  if (gm === 'race') return sortRaceStandings(players);
+  const byLastAdvance = (a, b) => (a.lastAdvanceMs || 0) - (b.lastAdvanceMs || 0);
+  return [...(players || [])].sort((a, b) => {
+    if (gm === 'score-rush' || gm === 'forge-duel') {
+      if ((b.score || 0) !== (a.score || 0)) return (b.score || 0) - (a.score || 0);
+      if (b.completedLevels !== a.completedLevels) return b.completedLevels - a.completedLevels;
+      if ((a.attempts || 0) !== (b.attempts || 0)) return (a.attempts || 0) - (b.attempts || 0);
+      return byLastAdvance(a, b);
+    }
+    if (gm === 'gauntlet') {
+      if (b.completedLevels !== a.completedLevels) return b.completedLevels - a.completedLevels;
+      if (!!a.eliminated !== !!b.eliminated) return a.eliminated ? 1 : -1;
+      if ((b.lives ?? 3) !== (a.lives ?? 3)) return (b.lives ?? 3) - (a.lives ?? 3);
+      if ((b.score || 0) !== (a.score || 0)) return (b.score || 0) - (a.score || 0);
+      return (a.attempts || 0) - (b.attempts || 0);
+    }
+    if (gm === 'target-hunt') {
+      if (b.completedLevels !== a.completedLevels) return b.completedLevels - a.completedLevels;
+      if ((b.score || 0) !== (a.score || 0)) return (b.score || 0) - (a.score || 0);
+      if ((a.attempts || 0) !== (b.attempts || 0)) return (a.attempts || 0) - (b.attempts || 0);
+      return byLastAdvance(a, b);
+    }
+    // endless-duel: deepest first, then score.
+    if (b.completedLevels !== a.completedLevels) return b.completedLevels - a.completedLevels;
+    if ((b.score || 0) !== (a.score || 0)) return (b.score || 0) - (a.score || 0);
+    if (!!a.eliminated !== !!b.eliminated) return a.eliminated ? 1 : -1;
+    return (a.attempts || 0) - (b.attempts || 0);
+  });
 }
 
 export function sortRaceStandings(players) {

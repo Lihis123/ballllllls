@@ -258,6 +258,14 @@ export class RaceClient {
     this.send({ type: 'level_cleared', stageIndex, score, attemptsDelta });
   }
 
+  reportAttempt({ stageIndex, outcome, score, attemptsDelta }) {
+    this.send({ type: 'attempt_result', stageIndex, outcome, score, attemptsDelta });
+  }
+
+  submitForgeBoard(rows) {
+    this.send({ type: 'submit_forge_board', rows });
+  }
+
   returnToLobby() {
     this.send({ type: 'return_to_lobby' });
   }

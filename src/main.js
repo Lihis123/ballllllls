@@ -3,16 +3,23 @@
 import { BLOCKS, BLOCK_MAP, FAMILIES } from './blocks.js';
 import { LEVELS, levelById, generateEndless } from './levels.js';
 import {
-  createSimulation, launch, stepSimulation, previewTrajectory, remainingDestructible,
+  createSimulation, launch, stepSimulation, previewTrajectory, remainingDestructible, remainingTargets,
   FIELD_W, FIELD_H, CELL, GRID_TOP, BALL_R, SHOOTER, clamp, MAX_AIM_DEG,
 } from './engine.js';
 import { BALL_TYPES, BALL_MAP, sanitizeAllocation, allocationCost, fillStandard, presetAllocation, PRESETS } from './balls.js';
+import {
+  SCORE_RUSH_CLEAR_BONUS, GAUNTLET_LIVES, GAUNTLET_DEFAULT_BUDGET_PCT,
+  targetLevelFor, gauntletLevelFor, dailySeed, endlessSeedFor, buildSoloStages, scoreForStage,
+  FORGE_COLS, FORGE_ROWS, FORGE_HP_BUDGET, FORGE_MAX_ATTEMPTS, FORGE_PALETTE, FORGE_OBJECTIVES,
+  emptyForgeRows, validateForgeBoard, forgeRowsToLevel,
+} from './modes.js';
 import { RaceClient, resolveRaceServerUrl } from './net/client.js';
 import {
-  DEFAULT_RACE_SERVER_URL, PUBLIC_GAME_URL, formatRaceTime, formatRaceTimePrecise,
-  normalizeRoomCode, sanitizePlayerName, sortRaceStandings,
+  DEFAULT_RACE_SERVER_URL, PUBLIC_GAME_URL, GAME_MODES, GAME_MODE_LABELS, formatRaceTime, formatRaceTimePrecise,
+  normalizeRoomCode, sanitizePlayerName, sortModeStandings, sortRaceStandings,
 } from './net/protocol.js';
 import { renderQrSvg } from './qr.js';
+import { playRaceFinishAnimation, closeRaceFinishDialog, wireRaceFinishDialog } from './raceFinishAnim.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('game'), ctx = canvas.getContext('2d');
@@ -78,6 +85,8 @@ const AudioSys = {
   gateSnd() { this.tone(740, 0.09, 'sine', 0.14); },
   unlockSnd() { [660, 880, 1320].forEach((f, i) => this.tone(f, 0.16, 'triangle', 0.2, null, i * 0.07)); },
   winSnd() { if (SampleBank.play('win', 0.7)) return; [523, 659, 784, 1046, 1318].forEach((f, i) => this.tone(f, 0.3, 'triangle', 0.25, null, i * 0.11)); },
+  raceWinSnd() { if (SampleBank.play('raceWin', 0.8)) return; this.winSnd(); },
+  raceLoseSnd() { if (SampleBank.play('raceLose', 0.75)) return; [392, 349, 311, 261].forEach((f, i) => this.tone(f, 0.32, 'sawtooth', 0.16, f * 0.88, i * 0.17)); },
   failSnd() { [392, 330, 262, 196].forEach((f, i) => this.tone(f, 0.35, 'sawtooth', 0.14, null, i * 0.16)); },
   clang() { this.tone(180, 0.08, 'square', 0.12); },
 };
@@ -89,6 +98,8 @@ const SFX_URLS = {
   portal: 'assets/audio/portal.mp3',
   hit: 'assets/audio/hit.mp3',
   win: 'assets/audio/win.mp3',
+  raceWin: 'assets/audio/race-win.mp3',
+  raceLose: 'assets/audio/race-lose.mp3',
 };
 const SampleBank = {
   buffers: {}, musicBuffer: null, musicSrc: null, initStarted: false,
@@ -270,10 +281,58 @@ let screen = 'menu'; // 'menu' | 'game'
 let raceRoom = null, raceStageIndex = 0, raceStageAttempts = 0, raceActiveStartedAt = null;
 let racePulseIds = new Map(); // playerId -> expireMs
 let lastLiveMsg = '';
+// New game modes (solo sessions + client mirrors of multiplayer mode state).
+let soloSession = null, modeNextAction = null, mpModeState = null;
+let provingForge = false;
+let forgeRows = emptyForgeRows(), forgeSelected = 1, forgeProven = false, forgeProveAttempts = 0;
+let forgeObjectiveIdx = 0, forgeWaiting = false, forgeIsMultiplayer = false, forgeFlash = '';
+let forgeBestScore = store.get('bbb_forge_best', 0) || 0;
+
+function activeGameMode() {
+  if (mode === 'race') return raceRoom?.config?.gameMode || raceRoom?.race?.gameMode || 'race';
+  return mode;
+}
+function raceStageTotal() {
+  const race = raceRoom?.race;
+  if (!race) return 0;
+  if (race.gameMode === 'forge-duel') {
+    if (Number.isFinite(race.stageCount)) return race.stageCount;
+    const n = (race.playerIds || []).length;
+    return n <= 1 ? n : n - 1;
+  }
+  if (race.gameMode === 'endless-duel') return 0;
+  return (race.levelIds || []).length;
+}
+function lockedAllocationFor(level) {
+  if (activeGameMode() !== 'gauntlet' || !level) return null;
+  const preset = mode === 'race'
+    ? (raceRoom?.config?.loadoutPreset || 'standard')
+    : (soloSession?.loadoutPreset || 'standard');
+  return presetAllocation(preset, level.burst);
+}
+function modeHudSuffix() {
+  const gm = activeGameMode();
+  if (gm === 'gauntlet') {
+    const lives = mode === 'race' ? (mpModeState?.lives ?? 3) : (soloSession?.lives ?? GAUNTLET_LIVES);
+    return ` · ♥ ${lives} ${lives === 1 ? 'life' : 'lives'}`;
+  }
+  if (gm === 'score-rush') {
+    const total = mode === 'race' ? (mpModeState?.score ?? 0) : (soloSession?.score ?? 0);
+    const idx = mode === 'race' ? raceStageIndex : (soloSession?.stageIndex ?? 0);
+    const n = mode === 'race' ? raceStageTotal() : (soloSession?.levelIds?.length || 0);
+    return ` · Board ${idx + 1}/${n} · Total ${total.toLocaleString()}`;
+  }
+  if (gm === 'endless-duel') {
+    const depth = mode === 'race' ? raceStageIndex + 1 : (soloSession?.depth ?? 1);
+    return ` · Depth ${depth}`;
+  }
+  if (gm === 'forge-duel') return provingForge ? ' · Prove your board!' : '';
+  return '';
+}
 
 let levelStartAt = 0;
 function resetSim(level, announce = false) {
-  sim = createSimulation(level, { seed: 1, allocation: uiAllocation });
+  sim = createSimulation(level, { seed: 1, allocation: lockedAllocationFor(level) || uiAllocation });
   aimAngle = 0; resultShown = false; resultTimer = -1; paused = false;
   particles = []; rings = []; floaters = []; zapLines = []; flashes = []; shake = 0;
   levelStartAt = performance.now();
@@ -286,20 +345,32 @@ function resetSim(level, announce = false) {
 }
 function startLevel(level, m = 'campaign') {
   currentLevel = level; mode = m;
+  modeNextAction = null;
   if (m === 'endless' && !level._endless) { endlessDepth = 1; bankedScore = 0; }
   resetSim(level, true);
   screen = 'game';
   showGameUI(true);
   hideScreens();
+  const gm = activeGameMode();
+  $('hud-blocks-label').textContent = level.targetGids ? 'TARGETS' : 'BLOCKS';
   if (m === 'race' && raceRoom?.race) {
-    $('hud-name').textContent = `Stage ${raceStageIndex + 1}/${raceRoom.race.levelIds.length} · Lv ${level.id} ${level.name}`;
+    const total = raceStageTotal();
+    const stageTxt = gm === 'endless-duel'
+      ? `Depth ${raceStageIndex + 1}`
+      : `Stage ${raceStageIndex + 1}/${total || '?'}`;
+    $('hud-name').textContent = `${GAME_MODE_LABELS[gm] || 'Race'} · ${stageTxt} · Lv ${level.id} ${level.name}`;
     $('race-bar').classList.remove('hidden');
     updateRaceBar();
   } else {
-    $('hud-name').textContent = m === 'endless' ? `Endless · Depth ${endlessDepth}` : `Level ${level.id} — ${level.name}`;
+    const label = GAME_MODE_LABELS[gm];
+    $('hud-name').textContent = m === 'endless'
+      ? `Endless · Depth ${endlessDepth}`
+      : label && gm !== 'race'
+        ? `${label} — ${level.name}`
+        : `Level ${level.id} — ${level.name}`;
     $('race-bar').classList.add('hidden');
   }
-  $('hud-sub').textContent = level.sub || '';
+  $('hud-sub').textContent = (level.sub || '') + modeHudSuffix();
 }
 function showGameUI(on) {
   $('hud').classList.toggle('hidden', !on);
@@ -310,7 +381,7 @@ function showGameUI(on) {
   resize(); // stage size just changed — refit the field in the same frame
 }
 function hideScreens() {
-  for (const id of ['screen-menu', 'screen-levels', 'screen-how', 'screen-blocks', 'screen-pause', 'screen-result'])
+  for (const id of ['screen-menu', 'screen-modes', 'screen-forge', 'screen-levels', 'screen-how', 'screen-blocks', 'screen-pause', 'screen-result'])
     $(id).classList.add('hidden');
 }
 function openScreen(id) {
@@ -336,6 +407,7 @@ function effectiveAllocation() {
 }
 function applyAllocation(alloc) {
   if (!currentLevel || (sim && sim.phase === 'firing')) return;
+  if (lockedAllocationFor(currentLevel)) return; // Gauntlet locks the loadout
   uiAllocation = sanitizeAllocation(alloc);
   settings.loadout = uiAllocation; saveSettings();
   const a = aimAngle;
@@ -354,15 +426,16 @@ function adjustBall(id, dir) {
 function refreshLoadoutUI() {
   if (!loadoutBuilt || !sim) return;
   const counts = sim.loadout.counts;
+  const locked = !!lockedAllocationFor(currentLevel);
   const canSpend = allocationCost(effectiveAllocation());
   $('loadout-rows').innerHTML = BALL_TYPES.map(def => {
     const n = counts[def.id] || 0;
-    const canPlus = sim.phase === 'aim' && canSpend + def.cost <= sim.burstBudget;
+    const canPlus = !locked && sim.phase === 'aim' && canSpend + def.cost <= sim.burstBudget;
     return `<div class="ball-row">`
       + `<span class="ball-dot" style="background:${def.color};color:${def.color}"></span>`
       + `<div class="ball-meta"><div class="ball-name">${def.name} <span class="ball-cost">×${def.cost}pt</span></div>`
       + `<div class="ball-desc">${def.desc}</div></div>`
-      + `<div class="stepper"><button class="step-btn" data-ball="${def.id}" data-dir="-1" ${n <= 0 ? 'disabled' : ''} aria-label="Fewer ${def.name}">−</button>`
+      + `<div class="stepper"><button class="step-btn" data-ball="${def.id}" data-dir="-1" ${locked || n <= 0 ? 'disabled' : ''} aria-label="Fewer ${def.name}">−</button>`
       + `<span class="ball-count">${n}</span>`
       + `<button class="step-btn" data-ball="${def.id}" data-dir="1" ${canPlus ? '' : 'disabled'} aria-label="More ${def.name}">+</button></div></div>`;
   }).join('');
@@ -427,8 +500,8 @@ function launchSim() {
 $('btn-launch').addEventListener('click', launchSim);
 function retryCurrentLevel() {
   if (!currentLevel) return;
-  if (mode === 'race' && sim && (sim.phase === 'firing' || sim.phase === 'done')) {
-    raceStageAttempts += 1;
+  if (mode === 'race' && activeGameMode() === 'race' && sim && (sim.phase === 'firing' || sim.phase === 'done')) {
+    raceStageAttempts += 1; // legacy race counting; new modes count at result time
   }
   resetSim(currentLevel, true);
 }
@@ -437,6 +510,7 @@ window.addEventListener('keydown', e => {
   const tag = document.activeElement?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
   if ($('dialog-race-lobby').open || $('dialog-race-finish').open || $('dialog-qr').open) return;
+  if (screen === 'forge') return;
   if (!$('screen-result').classList.contains('hidden')) {
     if (e.code === 'Space' || e.code === 'Enter') {
       e.preventDefault();
@@ -466,7 +540,13 @@ function refreshMenuProgress() {
   $('btn-sound').classList.toggle('off', !settings.sound);
   $('btn-speed').textContent = `${SPEEDS[settings.speedIdx]}×`;
 }
+function leaveToMenuOrEditor() {
+  if (provingForge) openForgeEditor();
+  else if (mode === 'race') leaveRaceToMenu();
+  else gotoMenu();
+}
 function gotoMenu() {
+  provingForge = false;
   screen = 'menu'; paused = false;
   showGameUI(false); openScreen('screen-menu');
   resetSim(LEVELS[Math.min(progress.unlocked - 1, LEVELS.length - 1)] || LEVELS[0]);
@@ -484,16 +564,20 @@ $('btn-endless').addEventListener('click', () => {
   const lvl = generateEndless(seed); lvl._endless = true; lvl._seed = seed;
   startLevel(lvl, 'endless');
 });
+$('btn-modes').addEventListener('click', () => { AudioSys.ensure(); openScreen('screen-modes'); });
+document.querySelectorAll('.solo-mode-btn').forEach(b => {
+  b.addEventListener('click', () => startSoloMode(b.dataset.mode));
+});
 $('btn-how').addEventListener('click', () => openScreen('screen-how'));
 $('btn-blocks').addEventListener('click', () => { buildEncyclopedia(); openScreen('screen-blocks'); });
 document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => {
   if (screen === 'game') openScreen(null); else gotoMenu();
 }));
-$('btn-back').addEventListener('click', () => { if (mode === 'race') leaveRaceToMenu(); else gotoMenu(); });
+$('btn-back').addEventListener('click', leaveToMenuOrEditor);
 $('btn-pause').addEventListener('click', pauseGame);
 $('btn-resume').addEventListener('click', resumeGame);
 $('btn-restart').addEventListener('click', () => { hideScreens(); paused = false; retryCurrentLevel(); });
-$('btn-quit').addEventListener('click', () => { if (mode === 'race') leaveRaceToMenu(); else gotoMenu(); });
+$('btn-quit').addEventListener('click', leaveToMenuOrEditor);
 $('btn-sound').addEventListener('click', () => {
   settings.sound = !settings.sound; saveSettings(); refreshMenuProgress();
   if (settings.sound) { AudioSys.ensure(); SampleBank.startMusic(); AudioSys.tone(880, 0.1, 'triangle', 0.2); }
@@ -507,8 +591,8 @@ function pauseGame() {
   if (screen !== 'game' || !sim || sim.phase === 'done') return;
   paused = mode !== 'race';
   const pausePanel = $('screen-pause');
-  pausePanel.querySelector('.logo').textContent = mode === 'race' ? 'RACE MENU (CLOCK LIVE)' : 'PAUSED';
-  $('btn-quit').textContent = mode === 'race' ? 'LEAVE RACE ROOM' : 'QUIT TO MENU';
+  pausePanel.querySelector('.logo').textContent = provingForge ? 'PROVING BOARD' : mode === 'race' ? 'RACE MENU (CLOCK LIVE)' : 'PAUSED';
+  $('btn-quit').textContent = provingForge ? 'BACK TO FORGE' : mode === 'race' ? 'LEAVE RACE ROOM' : 'QUIT TO MENU';
   openScreen('screen-pause');
 }
 function resumeGame() { paused = false; hideScreens(); }
@@ -519,6 +603,7 @@ document.addEventListener('visibilitychange', () => {
 let endlessNextAction = null; // set by showResult() in endless mode; consumed here exactly once
 $('btn-next').addEventListener('click', () => {
   hideScreens();
+  if (modeNextAction) { const f = modeNextAction; modeNextAction = null; f(); return; }
   if (mode === 'race' && raceRoom?.race) {
     const nextIdx = raceStageIndex + 1;
     if (nextIdx < raceRoom.race.levelIds.length) {
@@ -535,18 +620,271 @@ $('btn-next').addEventListener('click', () => {
   if (next) startLevel(next);
 });
 $('btn-result-retry').addEventListener('click', () => { hideScreens(); retryCurrentLevel(); });
-$('btn-result-menu').addEventListener('click', () => { if (mode === 'race') leaveRaceToMenu(); else gotoMenu(); });
+$('btn-result-menu').addEventListener('click', leaveToMenuOrEditor);
 
 function computeStars() {
   if (!sim || sim.result !== 'win') return 0;
   const frac = currentLevel ? sim.pending / Math.max(1, currentLevel.burst) : 0;
   return frac >= 0.3 ? 3 : sim.pending > 0 ? 2 : 1;
 }
+
+// ---------------- new game modes: stage loading ----------------
+function stageLevelForMultiplayer(idx) {
+  const race = raceRoom?.race;
+  if (!race) return null;
+  const gm = race.gameMode || 'race';
+  if (gm === 'endless-duel') {
+    const seed = endlessSeedFor(race.resolvedSeed, idx);
+    const lvl = generateEndless(seed);
+    lvl._endless = true; lvl._seed = seed;
+    lvl.name = `Endless Duel · Depth ${idx + 1}`;
+    return lvl;
+  }
+  if (gm === 'forge-duel') {
+    const boards = race.forgeBoards || [];
+    const ids = race.playerIds || raceRoom.players.map(p => p.id);
+    const myIdx = ids.indexOf(raceClient.playerId);
+    const ownerIdx = myIdx >= 0 && ids.length ? (myIdx + 1 + idx) % ids.length : 0;
+    const board = boards[ownerIdx] || boards[0];
+    if (!board) return null;
+    return forgeRowsToLevel(board.rows, {
+      id: 9100 + idx,
+      name: `Forge — ${board.ownerName || 'Rival'}`,
+      sub: `Built by ${board.ownerName || 'a rival'} · break it within ${FORGE_MAX_ATTEMPTS} bursts`,
+      burst: board.burst,
+    });
+  }
+  const base = levelById(race.levelIds[idx]) || LEVELS[0];
+  if (gm === 'target-hunt') return targetLevelFor(base);
+  if (gm === 'gauntlet') return gauntletLevelFor(base, raceRoom.config?.budgetPct);
+  return base;
+}
+
+function startMultiplayerStage(idx) {
+  raceStageIndex = idx;
+  raceStageAttempts = 0;
+  const lvl = stageLevelForMultiplayer(idx);
+  if (lvl) startLevel(lvl, 'race');
+}
+
+function loadSoloStage() {
+  const s = soloSession;
+  if (!s) return;
+  let lvl;
+  if (s.gameMode === 'endless-duel') {
+    const seed = endlessSeedFor(s.seed, s.depth - 1);
+    lvl = generateEndless(seed);
+    lvl._endless = true; lvl._seed = seed;
+  } else {
+    const base = levelById(s.levelIds[s.stageIndex]) || LEVELS[0];
+    lvl = s.gameMode === 'target-hunt' ? targetLevelFor(base)
+      : s.gameMode === 'gauntlet' ? gauntletLevelFor(base, s.budgetPct)
+      : base;
+  }
+  startLevel(lvl, s.gameMode);
+}
+
+function startSoloMode(gm) {
+  AudioSys.ensure();
+  if (gm === 'forge-duel') { startSoloForge(); return; }
+  const seed = (Date.now() % 100000) + 1;
+  soloSession = {
+    gameMode: gm, stageIndex: 0, levelIds: [], score: 0, clears: 0,
+    lives: GAUNTLET_LIVES, budgetPct: GAUNTLET_DEFAULT_BUDGET_PCT, loadoutPreset: 'standard',
+    seed: gm === 'endless-duel' ? dailySeed() : seed, depth: 1,
+  };
+  if (gm === 'score-rush') soloSession.levelIds = buildSoloStages(gm, { levelCount: 5, seed });
+  if (gm === 'gauntlet') soloSession.levelIds = buildSoloStages(gm, { levelCount: 10, startLevel: Math.min(progress.unlocked, 91) });
+  if (gm === 'target-hunt') soloSession.levelIds = buildSoloStages(gm, { levelCount: 5, seed });
+  loadSoloStage();
+}
+
+// ---------------- new game modes: result handling ----------------
+function showModeResult(gm, win) {
+  resultShown = true;
+  const isMP = mode === 'race';
+  const title = $('result-title'), starsEl = $('result-stars');
+  title.classList.toggle('fail', !win);
+  modeNextAction = null;
+  const rem = remainingDestructible(sim);
+  const stageScore = scoreForStage(sim.score, win, gm);
+
+  // Forge "prove" attempts happen before any stage exists — never report them.
+  const isProving = gm === 'forge-duel' && provingForge;
+  if (!isProving) {
+    if (isMP) {
+      raceStageAttempts += 1;
+      raceClient.reportAttempt({
+        stageIndex: raceStageIndex,
+        outcome: win ? 'cleared' : 'failed',
+        score: stageScore,
+        attemptsDelta: 1,
+      });
+      if (mpModeState) mpModeState.score += stageScore;
+    } else if (soloSession) {
+      soloSession.score += stageScore;
+      if (win) soloSession.clears += 1;
+    }
+  }
+
+  const btnNext = $('btn-next'), btnRetry = $('btn-result-retry');
+  btnNext.classList.add('hidden'); btnRetry.classList.add('hidden');
+  $('btn-result-menu').textContent = isProving ? 'FORGE EDITOR' : isMP ? 'LEAVE ROOM' : 'MENU';
+
+  const totalMP = raceStageTotal();
+  const finalMP = gm !== 'endless-duel' && isMP && raceStageIndex + 1 >= totalMP;
+  const runningTotal = isMP ? (mpModeState?.score ?? 0) : (soloSession?.score ?? 0);
+  const goNextMP = () => startMultiplayerStage(raceStageIndex + 1);
+  const goNextSolo = () => { soloSession.stageIndex += 1; loadSoloStage(); };
+  const showNext = (label, action) => {
+    btnNext.textContent = label;
+    btnNext.classList.remove('hidden');
+    modeNextAction = action;
+  };
+  const advanceNext = (label) => { if (isMP) { if (!finalMP) showNext(label, goNextMP); } else showNext(label, goNextSolo); };
+
+  if (isProving) {
+    if (win) {
+      forgeProven = true;
+      title.textContent = 'BOARD PROVEN!';
+      starsEl.innerHTML = '★';
+      $('result-text').textContent = 'Your own burst flattened it — so it is fairly beatable. Back to the Forge to submit it.';
+      showNext('BACK TO FORGE ›', () => openForgeEditor());
+      AudioSys.winSnd();
+      burstFx(FIELD_W / 2, 300, '#ffd23f', 36, 360, 0.9, 5);
+    } else {
+      forgeProveAttempts += 1;
+      title.textContent = 'NOT YET…';
+      starsEl.innerHTML = '<span class="dim-star">✕</span>';
+      $('result-text').textContent = `${rem} block${rem === 1 ? '' : 's'} survived your proof burst. Tweak the aim — or the board — and test again.`;
+      btnRetry.textContent = 'TEST AGAIN';
+      btnRetry.classList.remove('hidden');
+      AudioSys.failSnd();
+    }
+    $('result-score').textContent = `${sim.score.toLocaleString()} pts`;
+    openScreen('screen-result');
+    if (win) $('btn-next').focus(); else $('btn-result-retry').focus();
+    return;
+  }
+
+  if (gm === 'score-rush') {
+    const idx = isMP ? raceStageIndex : soloSession.stageIndex;
+    const total = isMP ? totalMP : soloSession.levelIds.length;
+    const isFinal = finalMP || (!isMP && idx + 1 >= total);
+    title.textContent = isFinal ? 'SCORE RUSH COMPLETE!' : win ? 'BOARD CLEAR!' : 'BOARD SCORED';
+    starsEl.innerHTML = win ? '★'.repeat(Math.max(1, computeStars())) : '<span class="dim-star">✕</span>';
+    $('result-text').textContent = (win
+      ? `+${stageScore.toLocaleString()} pts including the ${SCORE_RUSH_CLEAR_BONUS.toLocaleString()} clear bonus.`
+      : `${rem} block${rem === 1 ? '' : 's'} survived, but partial destruction still counts: +${stageScore.toLocaleString()} pts.`)
+      + ` Running total ${runningTotal.toLocaleString()} · Board ${idx + 1}/${total}.`
+      + (isFinal ? (isMP ? ' Waiting for final standings…' : ' Run complete — start a new one from the modes menu!') : '');
+    if (!isFinal) advanceNext('NEXT BOARD ›');
+    if (win) AudioSys.winSnd(); else AudioSys.failSnd();
+  } else if (gm === 'gauntlet') {
+    let livesNow = isMP ? (mpModeState?.lives ?? GAUNTLET_LIVES) : soloSession.lives;
+    if (!win) {
+      livesNow = Math.max(0, livesNow - 1);
+      if (isMP && mpModeState) mpModeState.lives = livesNow; else soloSession.lives = livesNow;
+    }
+    const idx = isMP ? raceStageIndex : soloSession.stageIndex;
+    const total = isMP ? totalMP : soloSession.levelIds.length;
+    const isFinal = finalMP || (!isMP && idx + 1 >= total);
+    if (win) {
+      title.textContent = isFinal ? 'GAUNTLET COMPLETE!' : 'BOARD CLEAR!';
+      starsEl.innerHTML = '★'.repeat(Math.max(1, computeStars()));
+      $('result-text').textContent = `Cleared with ♥ ${livesNow} ${livesNow === 1 ? 'life' : 'lives'} left · +${stageScore.toLocaleString()} pts. Board ${idx + 1}/${total}.`
+        + (isFinal ? (isMP ? ' Waiting for final standings…' : ' Ladder complete — on to the modes menu!') : '');
+      if (!isFinal) advanceNext('NEXT BOARD ›');
+      AudioSys.winSnd();
+    } else {
+      title.textContent = livesNow > 0 ? 'BURST SPENT…' : 'ELIMINATED';
+      starsEl.innerHTML = '<span class="dim-star">✕</span>';
+      $('result-text').textContent = livesNow > 0
+        ? `${rem} block${rem === 1 ? '' : 's'} survived. That cost a heart — ♥ ${livesNow} left. Same board, try again.`
+        : `Out of hearts on board ${idx + 1}/${total}. ${isMP ? 'Spectating until the Gauntlet ends…' : 'The Gauntlet run is over — back to the modes menu!'}`;
+      if (livesNow > 0) {
+        btnRetry.textContent = `TRY AGAIN (♥ ${livesNow})`;
+        btnRetry.classList.remove('hidden');
+      }
+      AudioSys.failSnd();
+    }
+  } else if (gm === 'target-hunt') {
+    const isFinal = finalMP || (!isMP && soloSession.stageIndex + 1 >= soloSession.levelIds.length);
+    if (win) {
+      title.textContent = isFinal ? 'ALL TARGETS DOWN!' : 'TARGET DESTROYED!';
+      starsEl.innerHTML = '★'.repeat(Math.max(1, computeStars()));
+      $('result-text').textContent = `Target down in ${isMP ? raceStageAttempts : 1} burst${isMP && raceStageAttempts === 1 ? '' : 's'} · +${sim.score.toLocaleString()} pts.` + (isFinal ? (isMP ? ' Waiting for final standings…' : '') : ' Next target awaited.');
+      if (!isFinal) advanceNext('NEXT TARGET ›');
+      AudioSys.winSnd();
+    } else {
+      const left = remainingTargets(sim);
+      title.textContent = 'TARGET SURVIVED…';
+      starsEl.innerHTML = '<span class="dim-star">✕</span>';
+      $('result-text').textContent = `${left} target block${left === 1 ? '' : 's'} still standing. Everything else is optional — hit the target, ignore the rest.`;
+      btnRetry.textContent = 'TRY AGAIN';
+      btnRetry.classList.remove('hidden');
+      AudioSys.failSnd();
+    }
+  } else if (gm === 'endless-duel') {
+    const depthNow = isMP ? raceStageIndex + 1 : soloSession.depth;
+    if (win) {
+      title.textContent = `DEPTH ${depthNow} CLEAR!`;
+      starsEl.innerHTML = '★';
+      $('result-text').textContent = `The blocks fall. Dive deeper? Total score ${runningTotal.toLocaleString()}.`;
+      if (isMP) showNext('NEXT DEPTH ›', goNextMP);
+      else showNext('NEXT DEPTH ›', () => { soloSession.depth += 1; loadSoloStage(); });
+      AudioSys.winSnd();
+      burstFx(FIELD_W / 2, 300, '#ffd23f', 36, 360, 0.9, 5);
+    } else {
+      title.textContent = 'BURST SPENT…';
+      starsEl.innerHTML = '<span class="dim-star">✕</span>';
+      $('result-text').textContent = isMP
+        ? `Eliminated at depth ${depthNow}. Spectating the survivors…`
+        : `Endless Duel run over at depth ${depthNow}. Total score ${runningTotal.toLocaleString()} — the daily seed resets tomorrow.`;
+      AudioSys.failSnd();
+    }
+  } else if (gm === 'forge-duel') {
+    // Multiplayer breaker phase (solo forge resolves in the editor).
+    if (win) {
+      const isFinal = finalMP;
+      title.textContent = isFinal ? 'ALL BOARDS BROKEN!' : 'BOARD BROKEN!';
+      starsEl.innerHTML = '★'.repeat(Math.max(1, computeStars()));
+      $('result-text').textContent = `Broken in ${raceStageAttempts} burst${raceStageAttempts === 1 ? '' : 's'} · +${sim.score.toLocaleString()} pts (plus a speed bonus).` + (isFinal ? ' Waiting for final standings…' : '');
+      if (!isFinal) showNext('NEXT BOARD ›', goNextMP);
+      AudioSys.winSnd();
+    } else if (raceStageAttempts < FORGE_MAX_ATTEMPTS) {
+      title.textContent = 'BOARD HOLDS…';
+      starsEl.innerHTML = '<span class="dim-star">✕</span>';
+      $('result-text').textContent = `${rem} block${rem === 1 ? '' : 's'} survived (${raceStageAttempts}/${FORGE_MAX_ATTEMPTS} bursts used).`;
+      btnRetry.textContent = `TRY AGAIN (${raceStageAttempts}/${FORGE_MAX_ATTEMPTS})`;
+      btnRetry.classList.remove('hidden');
+      AudioSys.failSnd();
+    } else {
+      const isFinal = finalMP;
+      title.textContent = 'BOARD DEFENDED!';
+      starsEl.innerHTML = '<span class="dim-star">✕</span>';
+      $('result-text').textContent = `Three bursts spent — the builder pockets the defense bonus.` + (isFinal ? ' Waiting for final standings…' : '');
+      if (!isFinal) showNext('NEXT BOARD ›', goNextMP);
+      AudioSys.failSnd();
+    }
+  }
+
+  $('result-score').textContent = `${stageScore.toLocaleString()} pts` + (sim.bestCombo > 1 ? ` · best combo ×${sim.bestCombo}` : '');
+  openScreen('screen-result');
+  if (!btnNext.classList.contains('hidden')) btnNext.focus();
+  else if (!btnRetry.classList.contains('hidden')) btnRetry.focus();
+  refreshMenuProgress();
+}
 function showResult() {
   resultShown = true;
   const win = sim.result === 'win';
   const title = $('result-title'), starsEl = $('result-stars');
   title.classList.toggle('fail', !win);
+  const gm = activeGameMode();
+  if (gm !== 'race' && gm !== 'campaign' && gm !== 'endless') {
+    showModeResult(gm, win);
+    return;
+  }
   if (mode === 'race' && raceRoom?.race) {
     endlessNextAction = null;
     const total = raceRoom.race.levelIds.length;
@@ -1142,7 +1480,8 @@ const hudCache = {};
 function setText(id, v) { if (hudCache[id] !== v) { hudCache[id] = v; $(id).textContent = v; } }
 function updateHUD() {
   if (!sim) return;
-  setText('hud-blocks', String(remainingDestructible(sim)));
+  setText('hud-blocks-label', sim.targetGids ? 'TARGETS' : 'BLOCKS');
+  setText('hud-blocks', String(sim.targetGids ? remainingTargets(sim) : remainingDestructible(sim)));
   const ballsLeft = sim.phase === 'aim' ? sim.pending : sim.pending + sim.balls.length;
   setText('hud-balls', String(ballsLeft));
   setText('hud-score', sim.score.toLocaleString());
@@ -1154,6 +1493,7 @@ function updateHUD() {
   $('aim-banner').classList.toggle('hidden', !(screen === 'game' && sim.phase === 'aim' && !paused));
   if (sim.phase === 'aim') $('btn-launch').disabled = false;
   $('loadout').classList.toggle('locked', sim.phase !== 'aim');
+  $('loadout').classList.toggle('mode-locked', !!lockedAllocationFor(currentLevel));
   setText('loadout-budget', `${sim.burstCost} / ${sim.burstBudget} PTS · ${sim.pending} BALLS QUEUED`);
 }
 
@@ -1220,6 +1560,11 @@ function frame(nowMs) {
       resultTimer = (mode === 'race' && sim.result === 'win') ? 0.35 : 0.75;
     }
   }
+  // Also arm when the sim reached 'done' outside the stepping block above
+  // (e.g. BBB.stepSeconds in automated playtests, or a tab-switch pause).
+  if (sim && screen === 'game' && sim.phase === 'done' && !resultShown && resultTimer < 0) {
+    resultTimer = (mode === 'race' && sim.result === 'win') ? 0.35 : 0.75;
+  }
   if (resultTimer > 0) {
     resultTimer -= dt;
     if (resultTimer <= 0) { resultTimer = -1; showResult(); }
@@ -1250,6 +1595,179 @@ function frame(nowMs) {
   render(nowMs);
   if (screen === 'game') updateHUD();
   if (mode === 'race' && raceRoom?.status === 'RACING') updateRaceClock();
+}
+
+// ---------------- forge editor ----------------
+function startSoloForge() {
+  forgeIsMultiplayer = false;
+  forgeObjectiveIdx = 0;
+  forgeRows = emptyForgeRows();
+  forgeProven = false;
+  forgeProveAttempts = 0;
+  forgeWaiting = false;
+  forgeFlash = '';
+  soloSession = {
+    gameMode: 'forge-duel', stageIndex: 0, levelIds: [], score: 0, clears: 0,
+    lives: GAUNTLET_LIVES, seed: 1, depth: 1,
+  };
+  openForgeEditor({ multiplayer: false });
+}
+
+function openForgeEditor({ multiplayer = null } = {}) {
+  if (multiplayer != null) forgeIsMultiplayer = multiplayer;
+  else if (raceRoom?.status === 'FORGING') forgeIsMultiplayer = true;
+  provingForge = false;
+  if (forgeIsMultiplayer && raceRoom) {
+    const me = raceRoom.players.find(p => p.id === raceClient.playerId);
+    forgeWaiting = Boolean(me?.forgeSubmitted);
+  }
+  if (!soloSession || soloSession.gameMode !== 'forge-duel') {
+    soloSession = { gameMode: 'forge-duel', stageIndex: 0, levelIds: [], score: 0, clears: 0, lives: GAUNTLET_LIVES, seed: 1, depth: 1 };
+  }
+  mode = 'forge-duel';
+  screen = 'forge';
+  paused = false;
+  showGameUI(false);
+  hideScreens();
+  $('screen-forge').classList.remove('hidden');
+  $('btn-forge-menu').textContent = forgeIsMultiplayer ? 'LEAVE ROOM' : '✕';
+  buildForgePalette();
+  refreshForgeUI();
+}
+
+function buildForgePalette() {
+  const pal = $('forge-palette');
+  if (pal.children.length) return;
+  const mkBtn = (token, label, color) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'forge-pal-btn';
+    b.dataset.forgeBlock = String(token);
+    b.innerHTML = `<span class="swatch" style="background:${color}"></span>${label}`;
+    pal.appendChild(b);
+    return b;
+  };
+  mkBtn('.', 'Eraser', 'transparent');
+  for (const gid of FORGE_PALETTE) {
+    const def = BLOCK_MAP[gid];
+    if (!def) continue;
+    const cost = def.utility ? 'util' : `HP ${def.hp}${def.fx.shield ? `+S${def.fx.shield}` : ''}`;
+    mkBtn(gid, `${def.name} · ${cost}`, def.color[1]);
+  }
+}
+
+function currentForgeVerdict() {
+  return forgeIsMultiplayer
+    ? validateForgeBoard(forgeRows)
+    : validateForgeBoard(forgeRows, { objectiveIndex: forgeObjectiveIdx });
+}
+
+function refreshForgeUI() {
+  if (!$('screen-forge')) return;
+  const v = currentForgeVerdict();
+  const obj = FORGE_OBJECTIVES[forgeObjectiveIdx % FORGE_OBJECTIVES.length];
+  $('forge-objective').textContent = forgeIsMultiplayer
+    ? `Build a board (${FORGE_COLS}×${FORGE_ROWS}, max ${FORGE_HP_BUDGET} HP). Press TEST BOARD and beat your own board with one burst to prove it is beatable, then SUBMIT. Rival boards are swapped at race start.`
+    : `Round ${forgeObjectiveIdx + 1} — ${soloSession?.clears || 0} board(s) submitted · Best score ${forgeBestScore.toLocaleString()} · Objective: ${obj.name} — ${obj.desc}`;
+  $('forge-budget').textContent = v.rows
+    ? `HP ${v.hpTotal}/${FORGE_HP_BUDGET} · ${v.blockCount} blocks · Breaker burst ${v.burst} pts${forgeProven ? ' · ✓ PROVEN beatable' : ''}`
+    : 'Invalid board shape.';
+
+  const statusEl = $('forge-status');
+  if (forgeWaiting) statusEl.textContent = 'Submitted — waiting for the other builders…';
+  else if (forgeFlash) statusEl.textContent = forgeFlash;
+  else if (!v.ok) statusEl.textContent = v.errors.join(' ');
+  else if (forgeProven) statusEl.textContent = '✓ Proven beatable — ready to submit!';
+  else statusEl.textContent = 'Board valid. Press TEST BOARD and beat it with one burst to prove it.';
+
+  // palette selection state
+  document.querySelectorAll('.forge-pal-btn').forEach(b => {
+    b.classList.toggle('selected', String(b.dataset.forgeBlock) === String(forgeSelected));
+    b.disabled = forgeWaiting;
+  });
+
+  // grid
+  const grid = $('forge-grid');
+  grid.replaceChildren();
+  forgeRows.forEach((row, r) => {
+    row.forEach((tok, c) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'forge-cell' + (tok !== '.' ? ' filled' : '');
+      btn.dataset.r = String(r); btn.dataset.c = String(c);
+      btn.disabled = forgeWaiting;
+      const def = tok !== '.' ? BLOCK_MAP[Number(tok)] : null;
+      btn.setAttribute('aria-label', def ? `${def.name} at column ${c + 1}, row ${r + 1}` : `Empty cell column ${c + 1}, row ${r + 1}`);
+      if (def) {
+        const cvs = document.createElement('canvas');
+        cvs.width = 56; cvs.height = 56;
+        drawBlockShape(cvs.getContext('2d'), def, 3, 3, 50, 50, { time: 0.8, hp: def.hp, maxHp: def.hp, shield: def.fx.shield || 0, seed: def.id });
+        btn.appendChild(cvs);
+      } else {
+        btn.textContent = '·';
+      }
+      grid.appendChild(btn);
+    });
+  });
+
+  $('btn-forge-clear').disabled = forgeWaiting;
+  $('btn-forge-test').disabled = forgeWaiting || !v.ok;
+  $('btn-forge-submit').disabled = forgeWaiting || !v.ok || !forgeProven;
+  $('btn-forge-submit').textContent = forgeIsMultiplayer ? 'SUBMIT BOARD ▸' : 'submit & next round ▸';
+}
+
+function placeForgeCell(r, c) {
+  if (forgeWaiting) return;
+  const cur = forgeRows[r][c];
+  const next = String(forgeSelected);
+  forgeRows[r][c] = (next !== '.' && cur === next) ? '.' : next;
+  forgeProven = false;
+  forgeFlash = '';
+  refreshForgeUI();
+}
+
+function testForgeBoard() {
+  AudioSys.ensure();
+  const v = currentForgeVerdict();
+  if (!v.ok) { forgeFlash = v.errors.join(' '); refreshForgeUI(); return; }
+  provingForge = true;
+  forgeProveAttempts = 0;
+  forgeFlash = '';
+  const lvl = forgeRowsToLevel(forgeRows, {
+    id: 9200,
+    name: 'Prove: Forge Board',
+    sub: forgeIsMultiplayer ? 'Beat your own board with one burst to prove it' : `Round ${forgeObjectiveIdx + 1}: beat your own board`,
+    burst: v.burst,
+  });
+  startLevel(lvl, 'forge-duel');
+}
+
+function submitForgeBoardSolo() {
+  const v = currentForgeVerdict();
+  if (!v.ok || !forgeProven) return;
+  const pts = Math.max(100, 500 + v.hpTotal * 10 - forgeProveAttempts * 150);
+  if (soloSession) { soloSession.score += pts; soloSession.clears += 1; }
+  forgeBestScore = Math.max(forgeBestScore, soloSession?.score || 0);
+  store.set('bbb_forge_best', forgeBestScore);
+  forgeFlash = `Submitted! +${pts.toLocaleString()} pts (first-try bonus included). Total ${soloSession.score.toLocaleString()}. Next objective unlocked.`;
+  forgeObjectiveIdx = (forgeObjectiveIdx + 1) % FORGE_OBJECTIVES.length;
+  forgeRows = emptyForgeRows();
+  forgeProven = false;
+  forgeProveAttempts = 0;
+  refreshForgeUI();
+}
+
+function submitForgeBoard() {
+  if (forgeIsMultiplayer) {
+    const v = validateForgeBoard(forgeRows);
+    if (!v.ok || !forgeProven) return;
+    forgeWaiting = true;
+    forgeFlash = 'Submitted — waiting for the other builders…';
+    raceClient.submitForgeBoard(forgeRows.map(r => [...r]));
+    refreshForgeUI();
+  } else {
+    submitForgeBoardSolo();
+  }
 }
 
 // ---------------- multiplayer race (1-4P) ----------------
@@ -1326,14 +1844,21 @@ function closeRaceLobby() {
   if (dlg.open) dlg.close();
 }
 
+let lastRaceFinishKey = null;
 function closeRaceFinish() {
+  lastRaceFinishKey = null;
   const dlg = $('dialog-race-finish');
-  if (dlg.open) dlg.close();
+  closeRaceFinishDialog(dlg);
 }
 
 function leaveRaceToMenu() {
   raceClient.leaveRoom();
   raceRoom = null;
+  provingForge = false;
+  forgeWaiting = false;
+  forgeIsMultiplayer = false;
+  mpModeState = null;
+  soloSession = null;
   raceActiveStartedAt = null;
   raceStageIndex = 0;
   raceStageAttempts = 0;
@@ -1362,18 +1887,33 @@ function renderRaceLobby(room) {
   const modeSel = $('race-course-mode');
   const startInp = $('race-start-level');
   const seedInp = $('race-seed');
+  const gmSel = $('race-game-mode');
+  const budgetSel = $('race-budget-pct');
+  const presetSel = $('race-loadout-preset');
+  const gm = room.config.gameMode || 'race';
   lvlSel.value = String(room.config.levelCount);
   modeSel.value = room.config.courseMode;
   startInp.value = String(room.config.startLevel);
+  gmSel.value = gm;
+  budgetSel.value = String(room.config.budgetPct ?? 75);
+  presetSel.value = room.config.loadoutPreset || 'standard';
   if (document.activeElement !== seedInp) seedInp.value = room.config.seedRaw || '';
   lvlSel.disabled = !isHost;
   modeSel.disabled = !isHost;
   startInp.disabled = !isHost;
   seedInp.disabled = !isHost;
+  gmSel.disabled = !isHost;
+  budgetSel.disabled = !isHost;
+  presetSel.disabled = !isHost;
 
   const isCampaign = room.config.courseMode === 'campaign';
-  $('race-start-level-wrap').hidden = !isCampaign;
-  $('race-seed-wrap').hidden = isCampaign;
+  const isStageMode = gm !== 'endless-duel' && gm !== 'forge-duel';
+  $('race-level-count-wrap').hidden = !isStageMode;
+  $('race-course-mode-wrap').hidden = !isStageMode;
+  $('race-start-level-wrap').hidden = !isStageMode || !isCampaign || gm === 'target-hunt';
+  $('race-seed-wrap').hidden = !isStageMode || isCampaign;
+  $('race-budget-wrap').hidden = gm !== 'gauntlet';
+  $('race-loadout-wrap').hidden = gm !== 'gauntlet';
 
   const list = $('race-player-list');
   list.replaceChildren();
@@ -1405,7 +1945,17 @@ function renderRaceLobby(room) {
   }
 
   const modeLabel = { campaign: 'Campaign sequential', escalating: 'Escalating mix', random: 'Random shuffle' }[room.config.courseMode] || 'Campaign';
-  $('race-summary-note').textContent = `First to clear ${room.config.levelCount} level${room.config.levelCount === 1 ? '' : 's'} · ${modeLabel} · Same levels for all players (${room.players.length}/${room.maxPlayers}).`;
+  const gmLabel = GAME_MODE_LABELS[gm] || 'Race';
+  const n = room.config.levelCount;
+  const summaryByMode = {
+    race: `First to clear ${n} level${n === 1 ? '' : 's'} wins · ${modeLabel} · Same levels for all (${room.players.length}/${room.maxPlayers}).`,
+    'score-rush': `${n} board${n === 1 ? '' : 's'}, one burst each — highest total score wins · ${modeLabel} · Partial destruction counts.`,
+    gauntlet: `${GAUNTLET_LIVES} lives over ${n} boards · ${room.config.budgetPct ?? 75}% burst budget, ${room.config.loadoutPreset || 'standard'} loadout locked · Last player standing wins.`,
+    'target-hunt': `Destroy the marked target on ${n} board${n === 1 ? '' : 's'} — first to clear them all wins. Everything else is optional.`,
+    'endless-duel': 'Shared-seed descent — same board at every depth for everyone. One failed burst eliminates you; deepest wins.',
+    'forge-duel': 'Everyone forges a board (prove it beatable first), then breaks every rival\'s board within 3 bursts each. Highest Forge score wins.',
+  };
+  $('race-summary-note').textContent = summaryByMode[gm] || summaryByMode.race;
 
   const startBtn = $('btn-race-start');
   const readyBtn = $('btn-race-ready');
@@ -1416,7 +1966,8 @@ function renderRaceLobby(room) {
     const allReady = guests.every(p => p.ready);
     const onlineCount = room.players.filter(p => p.connected).length;
     startBtn.disabled = !allReady;
-    startBtn.textContent = allReady ? `START RACE (${onlineCount}P)` : 'WAITING FOR READY…';
+    const startVerb = gm === 'forge-duel' ? 'START FORGING' : `START ${gmLabel.toUpperCase()}`;
+    startBtn.textContent = allReady ? `${startVerb} (${onlineCount}P)` : 'WAITING FOR READY…';
   } else {
     startBtn.hidden = true;
     readyBtn.hidden = false;
@@ -1439,9 +1990,10 @@ function updateRaceClock() {
 
 function updateRaceBar() {
   if (!raceRoom?.race) return;
-  const total = raceRoom.race.levelIds.length;
+  const gm = raceRoom.race.gameMode || raceRoom.config?.gameMode || 'race';
+  const total = raceStageTotal();
   const now = performance.now();
-  const sorted = sortRaceStandings(raceRoom.players);
+  const sorted = sortModeStandings(raceRoom.players, gm);
   const meId = raceClient.playerId;
   const container = $('race-players');
   container.replaceChildren();
@@ -1461,12 +2013,20 @@ function updateRaceBar() {
     nm.className = 'race-pill-name'; nm.textContent = p.name;
     const lvl = document.createElement('span');
     lvl.className = 'race-pill-lvl';
-    lvl.textContent = finished ? `🏆 ${total}/${total}` : `Lv ${Math.min(p.completedLevels + 1, total)}/${total}`;
+    if (finished) lvl.textContent = `🏆 ${total || p.completedLevels}/${total || p.completedLevels}`;
+    else if (gm === 'endless-duel') lvl.textContent = p.eliminated ? `💀 Depth ${p.completedLevels}` : `Depth ${p.completedLevels + 1}`;
+    else if (gm === 'gauntlet') lvl.textContent = p.eliminated ? `💀 ${p.completedLevels}/${total}` : `♥${p.lives ?? 3} · Lv ${Math.min(p.completedLevels + 1, total)}/${total}`;
+    else if (gm === 'score-rush') lvl.textContent = `${(p.score || 0).toLocaleString()} · ${Math.min(p.completedLevels + 1, total)}/${total}`;
+    else if (gm === 'forge-duel') lvl.textContent = `Board ${Math.min(p.completedLevels + 1, total)}/${total}`;
+    else lvl.textContent = `Lv ${Math.min(p.completedLevels + 1, total)}/${total}`;
     const track = document.createElement('span');
     track.className = 'race-pill-track';
     const fill = document.createElement('span');
     fill.className = 'race-pill-fill';
-    fill.style.width = `${Math.min(100, Math.round((p.completedLevels / Math.max(1, total)) * 100))}%`;
+    const fillPct = gm === 'endless-duel'
+      ? Math.min(100, Math.round((p.completedLevels / Math.max(1, p.completedLevels + 1)) * 100))
+      : Math.min(100, Math.round((p.completedLevels / Math.max(1, total)) * 100));
+    fill.style.width = `${fillPct}%`;
     fill.style.background = finished ? '#ffd23f' : p.color;
     track.appendChild(fill);
     pill.append(dot, nm, lvl, track);
@@ -1476,24 +2036,38 @@ function updateRaceBar() {
 }
 
 function renderRaceFinish(room) {
-  const sorted = sortRaceStandings(room.players);
+  const gm = room.race?.gameMode || room.config?.gameMode || 'race';
+  const sorted = sortModeStandings(room.players, gm);
   const winner = sorted[0];
   const meId = raceClient.playerId;
   const isHost = Boolean(meId && room.hostId === meId);
-  const total = room.race?.levelIds.length || room.config.levelCount;
+  const total = raceStageTotal() || room.config.levelCount;
   const iWon = winner && winner.id === meId;
 
   $('race-finish-heading').textContent = iWon
     ? '🏆 YOU WON!'
     : winner ? `${winner.name} WINS!` : 'RACE OVER';
   const winTime = winner?.finishMs != null ? formatRaceTimePrecise(winner.finishMs) : formatRaceTime(room.elapsedMs);
-  $('race-finish-sub').textContent = `First to clear ${total} level${total === 1 ? '' : 's'} · Winning time ${winTime}`;
+  const subByMode = {
+    race: `First to clear ${total} level${total === 1 ? '' : 's'} · Winning time ${winTime}`,
+    'score-rush': `Highest score over ${total} boards · Winning score ${(winner?.score || 0).toLocaleString()} pts`,
+    gauntlet: `Last player standing · Winner cleared ${winner?.completedLevels || 0}/${total} boards`,
+    'target-hunt': `First to destroy every target · Winning time ${winTime}`,
+    'endless-duel': `Deepest run: Depth ${winner?.completedLevels || 0} · Winning score ${(winner?.score || 0).toLocaleString()} pts`,
+    'forge-duel': `Highest Forge score after breaking rival boards · ${(winner?.score || 0).toLocaleString()} pts`,
+  };
+  $('race-finish-sub').textContent = subByMode[gm] || subByMode.race;
+  const modeLabelUpper = (GAME_MODE_LABELS[gm] || 'Race').toUpperCase();
+  $('race-finish-eyebrow').textContent = iWon
+    ? `VICTORY · ${modeLabelUpper} COMPLETE`
+    : `DEFEAT · ${modeLabelUpper} COMPLETE`;
 
   const list = $('race-standings');
   list.replaceChildren();
   sorted.forEach((p, idx) => {
     const li = document.createElement('li');
     li.className = 'race-standing-row' + (idx === 0 ? ' is-winner' : '');
+    li.style.setProperty('--row-i', String(idx));
     const rank = document.createElement('span');
     rank.className = 'race-standing-rank'; rank.textContent = `#${idx + 1}`;
     const main = document.createElement('div');
@@ -1506,11 +2080,21 @@ function renderRaceFinish(room) {
     const stats = document.createElement('div');
     stats.className = 'race-standing-stats';
     const line1 = document.createElement('strong');
-    line1.textContent = p.finishMs != null
-      ? `🏆 ${formatRaceTimePrecise(p.finishMs)}`
-      : `${p.completedLevels}/${total} cleared`;
+    if (gm === 'score-rush' || gm === 'forge-duel') {
+      line1.textContent = `${(p.score || 0).toLocaleString()} pts`;
+    } else if (gm === 'gauntlet') {
+      line1.textContent = p.eliminated ? `💀 ${p.completedLevels}/${total} boards` : `♥ ${p.lives ?? 3} lives · ${p.completedLevels}/${total}`;
+    } else if (gm === 'endless-duel') {
+      line1.textContent = `Depth ${p.completedLevels}${p.eliminated ? ' 💀' : ''}`;
+    } else {
+      line1.textContent = p.finishMs != null && idx === 0
+        ? `🏆 ${formatRaceTimePrecise(p.finishMs)}`
+        : `${p.completedLevels}/${total} cleared`;
+    }
     const line2 = document.createElement('span');
-    line2.textContent = `${(p.score || 0).toLocaleString()} pts · ${p.attempts || 0} burst${p.attempts === 1 ? '' : 's'}`;
+    line2.textContent = gm === 'endless-duel'
+      ? `${(p.score || 0).toLocaleString()} pts · ${p.attempts || 0} burst${p.attempts === 1 ? '' : 's'}`
+      : `${(p.score || 0).toLocaleString()} pts · ${p.attempts || 0} burst${p.attempts === 1 ? '' : 's'}`;
     stats.append(line1, line2);
     li.append(rank, main, stats);
     list.appendChild(li);
@@ -1523,16 +2107,23 @@ function renderRaceFinish(room) {
   hideScreens();
   closeRaceLobby();
   const dlg = $('dialog-race-finish');
+  const finishKey = `${room.race?.startedAt || 0}:${winner?.id || ''}:${iWon ? 'win' : 'lose'}`;
+  const isNewFinish = finishKey !== lastRaceFinishKey || !dlg.open;
   if (!dlg.open) dlg.showModal();
-  if (iWon) {
-    AudioSys.winSnd();
-    burstFx(FIELD_W / 2, 300, '#ffd23f', 44, 380, 1.0, 5);
-    burstFx(FIELD_W / 2, 300, '#5ce1ff', 32, 320, 1.0, 5);
-  } else {
-    AudioSys.tone(440, 0.22, 'triangle', 0.22);
-    AudioSys.tone(330, 0.3, 'triangle', 0.18, null, 0.16);
+  if (isNewFinish) {
+    lastRaceFinishKey = finishKey;
+    playRaceFinishAnimation(dlg, { outcome: iWon ? 'win' : 'lose', winnerName: winner?.name });
+    if (iWon) {
+      AudioSys.raceWinSnd();
+      burstFx(FIELD_W / 2, 300, '#ffd23f', 44, 380, 1.0, 5);
+      burstFx(FIELD_W / 2, 300, '#5ce1ff', 32, 320, 1.0, 5);
+    } else {
+      AudioSys.raceLoseSnd();
+      burstFx(FIELD_W / 2, 300, '#ff5c7a', 26, 260, 0.9, 4.5);
+      burstFx(FIELD_W / 2, 300, '#b478ff', 20, 220, 0.9, 4);
+    }
   }
-  announceRace(winner ? `${winner.name} won the race in ${winTime}` : 'Race finished');
+  announceRace(winner ? `${winner.name} won the ${GAME_MODE_LABELS[gm] || 'race'}${gm === 'race' || gm === 'target-hunt' ? ` in ${winTime}` : ''}` : 'Game finished');
 }
 
 const raceClient = new RaceClient({
@@ -1542,52 +2133,86 @@ const raceClient = new RaceClient({
   },
   onRoomState: (room, event) => {
     raceRoom = room;
-    if (event?.kind === 'player_advance' && event.playerId !== raceClient.playerId && mode === 'race') {
+    const inMultiplayer = mode === 'race' || mode === 'forge-duel';
+    if (event?.kind === 'player_advance' && event.playerId !== raceClient.playerId && inMultiplayer) {
       racePulseIds.set(event.playerId, performance.now() + 800);
-      const nextLv = Math.min(event.completedLevels + 1, event.totalLevels);
-      floatFx(FIELD_W / 2, 165, `${event.playerName} → LV ${nextLv}/${event.totalLevels}`, event.color || '#5ce1ff', 22);
+      const gmEv = room.race?.gameMode || room.config?.gameMode || 'race';
+      const nextLv = event.totalLevels ? Math.min(event.completedLevels + 1, event.totalLevels) : event.completedLevels + 1;
+      const label = gmEv === 'endless-duel' ? `DEPTH ${nextLv}` : `LV ${nextLv}${event.totalLevels ? `/${event.totalLevels}` : ''}`;
+      floatFx(FIELD_W / 2, 165, `${event.playerName} → ${label}`, event.color || '#5ce1ff', 22);
       AudioSys.tone(660, 0.08, 'triangle', 0.12);
-      announceRace(`${event.playerName} reached stage ${nextLv} of ${event.totalLevels}`);
+      announceRace(`${event.playerName} reached ${label}`);
+    }
+    if (event?.kind === 'player_eliminated' && event.playerId !== raceClient.playerId && inMultiplayer) {
+      const gmEv = room.race?.gameMode || room.config?.gameMode || 'race';
+      floatFx(FIELD_W / 2, 165, `${event.playerName} ELIMINATED`, '#ff5c7a', 22);
+      announceRace(`${event.playerName} was eliminated (${GAME_MODE_LABELS[gmEv] || 'mode'})`);
     }
     if (room.status === 'LOBBY') {
-      if (mode === 'race' || $('dialog-race-finish').open) {
+      if (inMultiplayer || $('dialog-race-finish').open) {
         raceActiveStartedAt = null;
+        provingForge = false;
         mode = 'campaign';
         screen = 'menu';
         showGameUI(false);
         openScreen('screen-menu');
       }
       renderRaceLobby(room);
+    } else if (room.status === 'FORGING' && room.race) {
+      closeRaceLobby();
+      closeRaceFinish();
+      if (!provingForge) {
+        const me = room.players.find(p => p.id === raceClient.playerId);
+        forgeWaiting = Boolean(me?.forgeSubmitted);
+        openForgeEditor({ multiplayer: true });
+      }
     } else if (room.status === 'RACING' && room.race) {
       closeRaceLobby();
       closeRaceFinish();
       const me = room.players.find(p => p.id === raceClient.playerId);
-      const targetStage = Math.min(me ? me.completedLevels : 0, room.race.levelIds.length - 1);
+      const gm = room.race.gameMode || room.config?.gameMode || 'race';
+      const totalStages = raceStageTotal();
+      const targetStage = gm === 'endless-duel'
+        ? (me ? me.completedLevels : 0)
+        : Math.min(me ? me.completedLevels : 0, Math.max(0, totalStages - 1));
       if (mode !== 'race' || raceActiveStartedAt !== room.race.startedAt) {
         raceActiveStartedAt = room.race.startedAt;
+        provingForge = false;
+        forgeWaiting = false;
+        mpModeState = { score: 0, lives: me?.lives ?? GAUNTLET_LIVES };
         raceStageIndex = targetStage;
         raceStageAttempts = 0;
-        const lvl = levelById(room.race.levelIds[raceStageIndex]) || LEVELS[0];
-        startLevel(lvl, 'race');
+        const lvl = stageLevelForMultiplayer(targetStage);
+        if (lvl) startLevel(lvl, 'race');
         AudioSys.launchSnd();
-        announceRace(`Race started! First to clear ${room.race.levelIds.length} levels.`);
+        const startMsgs = {
+          race: `Race started! First to clear ${totalStages} levels.`,
+          'score-rush': `Score Rush! ${totalStages} boards, one burst each.`,
+          gauntlet: `Gauntlet! ${GAUNTLET_LIVES} lives — a failed burst costs a heart.`,
+          'target-hunt': `Target Hunt! Kill the marked target on ${totalStages} boards.`,
+          'endless-duel': 'Endless Duel! Same board at every depth — one fail eliminates you.',
+          'forge-duel': 'Forge Duel! Break the rival board in front of you.',
+        };
+        announceRace(startMsgs[gm] || startMsgs.race);
       } else {
         updateRaceBar();
       }
     } else if (room.status === 'FINISHED') {
       resultTimer = -1;
       resultShown = true;
+      provingForge = false;
       updateRaceBar();
       renderRaceFinish(room);
     }
   },
   onError: (message) => {
     if ($('dialog-race-lobby').open) setRaceError(message);
+    else if (screen === 'forge') { forgeFlash = message; refreshForgeUI(); }
     else if (mode === 'race') { floatFx(FIELD_W / 2, 220, message, '#ff5c7a', 18); announceRace(message); }
   },
   onDisconnect: (reason) => {
     setRaceError(reason || 'Connection lost.');
-    if (mode === 'race') {
+    if (mode === 'race' || mode === 'forge-duel') {
       openRaceLobby({ keepRoom: false });
       $('race-landing').hidden = false;
       $('race-room-view').hidden = true;
@@ -1647,10 +2272,40 @@ $('btn-race-join').addEventListener('click', async () => {
     btn.disabled = false; btn.textContent = 'JOIN ROOM';
   }
 });
+$('race-game-mode').addEventListener('change', e => raceClient.updateLobby({ gameMode: e.target.value }));
+$('race-budget-pct').addEventListener('change', e => raceClient.updateLobby({ budgetPct: +e.target.value }));
+$('race-loadout-preset').addEventListener('change', e => raceClient.updateLobby({ loadoutPreset: e.target.value }));
 $('race-level-count').addEventListener('change', e => raceClient.updateLobby({ levelCount: +e.target.value }));
 $('race-course-mode').addEventListener('change', e => raceClient.updateLobby({ courseMode: e.target.value }));
 $('race-start-level').addEventListener('change', e => raceClient.updateLobby({ startLevel: +e.target.value }));
 $('race-seed').addEventListener('change', e => raceClient.updateLobby({ seedRaw: e.target.value }));
+$('forge-palette').addEventListener('click', e => {
+  const b = e.target.closest('[data-forge-block]');
+  if (!b) return;
+  AudioSys.ensure();
+  forgeSelected = b.dataset.forgeBlock;
+  forgeFlash = '';
+  refreshForgeUI();
+});
+$('forge-grid').addEventListener('click', e => {
+  const cell = e.target.closest('.forge-cell');
+  if (!cell) return;
+  AudioSys.ensure();
+  placeForgeCell(+cell.dataset.r, +cell.dataset.c);
+});
+$('btn-forge-clear').addEventListener('click', () => {
+  if (forgeWaiting) return;
+  forgeRows = emptyForgeRows();
+  forgeProven = false;
+  forgeFlash = '';
+  refreshForgeUI();
+});
+$('btn-forge-test').addEventListener('click', testForgeBoard);
+$('btn-forge-submit').addEventListener('click', submitForgeBoard);
+$('btn-forge-menu').addEventListener('click', () => {
+  if (forgeIsMultiplayer) leaveRaceToMenu();
+  else gotoMenu();
+});
 $('btn-race-start').addEventListener('click', () => { AudioSys.ensure(); raceClient.startRace(); });
 $('btn-race-ready').addEventListener('click', () => {
   const me = raceRoom?.players.find(p => p.id === raceClient.playerId);
@@ -1762,6 +2417,7 @@ if ('CommandEvent' in window) {
 // ---------------- boot ----------------
 resize();
 buildLoadoutUI();
+wireRaceFinishDialog($('dialog-race-finish'));
 resetSim(LEVELS[Math.min(progress.unlocked - 1, LEVELS.length - 1)] || LEVELS[0]);
 currentLevel = sim.level;
 refreshMenuProgress();
@@ -1782,7 +2438,48 @@ window.BBB = {
   get raceClient() { return raceClient; },
   openRaceLobby,
   openQrDialog,
+  previewRaceFinish(outcome = 'win') {
+    const win = outcome !== 'lose';
+    const meId = raceClient.playerId || 'preview-me';
+    const mockRoom = {
+      status: 'FINISHED',
+      hostId: meId,
+      elapsedMs: 92400,
+      config: { levelCount: 5, gameMode: 'race' },
+      race: { gameMode: 'race', startedAt: Date.now(), levelIds: [1, 2, 3, 4, 5] },
+      players: [
+        {
+          id: meId,
+          name: settings.playerName || 'You',
+          color: '#5ce1ff',
+          completedLevels: win ? 5 : 3,
+          finishRank: win ? 1 : null,
+          finishMs: win ? 92400 : null,
+          score: win ? 18450 : 11200,
+          attempts: win ? 6 : 8,
+        },
+        {
+          id: 'preview-rival',
+          name: 'Nova',
+          color: '#ff70d8',
+          completedLevels: win ? 4 : 5,
+          finishRank: win ? null : 1,
+          finishMs: win ? null : 84200,
+          score: win ? 14900 : 19600,
+          attempts: win ? 7 : 5,
+        },
+      ],
+    };
+    lastRaceFinishKey = null;
+    renderRaceFinish(mockRoom);
+    return { outcome: win ? 'win' : 'lose' };
+  },
   startLevel, launchSim, setAim, LEVELS, levelById,
+  startSoloMode, openForgeEditor,
+  get mode() { return mode; },
+  get soloSession() { return soloSession; },
+  get forgeRows() { return forgeRows; },
+  get provingForge() { return provingForge; },
   setLoadout(alloc) { applyAllocation(alloc); return sim ? { pending: sim.pending, cost: sim.burstCost, budget: sim.burstBudget, counts: sim.loadout.counts } : null; },
   getLoadout() { return { allocation: { ...uiAllocation }, counts: sim ? sim.loadout.counts : null }; },
   renderNow() { render(performance.now()); return true; },

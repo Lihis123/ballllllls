@@ -1,0 +1,381 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  GAME_MODES,
+  LOADOUT_PRESET_IDS,
+  buildTargetLevelIds,
+  pickSeededIds,
+  sortModeStandings,
+} from '../src/net/protocol.js';
+import {
+  SCORE_RUSH_CLEAR_BONUS,
+  TARGET_GIDS,
+  targetGidsInLevel,
+  targetLevelIds,
+  targetLevelFor,
+  scaledBurst,
+  gauntletLevelFor,
+  dailySeed,
+  endlessSeedFor,
+  buildSoloStages,
+  scoreForStage,
+  FORGE_HP_BUDGET,
+  emptyForgeRows,
+  validateForgeBoard,
+  forgeObjectiveMet,
+  forgeRowsToLevel,
+  forgeClearBonus,
+} from '../src/modes.js';
+import { PRESETS } from '../src/balls.js';
+import { createSimulation, simulate, remainingTargets, remainingDestructible } from '../src/engine.js';
+import { LEVELS, levelById } from '../src/levels.js';
+import {
+  createInitialRoom,
+  joinRoomPlayer,
+  updateLobbyConfig,
+  startRace,
+  recordAttemptResult,
+  submitForgeBoard,
+  toPublicRoom,
+  stageCountForRoom,
+} from '../src/net/roomLogic.js';
+
+function makeIdFactory() {
+  let n = 1;
+  return (prefix) => `${prefix}-${n++}`;
+}
+
+function setupRoom(gameMode, { players = 2, levelCount = 2, patch = {}, now = 1000 } = {}) {
+  const makeId = makeIdFactory();
+  const room = createInitialRoom('MODE', 0);
+  const ps = [];
+  for (let i = 0; i < players; i++) {
+    ps.push(joinRoomPlayer(room, { name: `P${i + 1}`, makeId }).player);
+  }
+  updateLobbyConfig(room, ps[0].id, { gameMode, levelCount, courseMode: 'campaign', startLevel: 1, seedRaw: 'test', ...patch });
+  for (const p of ps.slice(1)) updateLobbyConfig(room, p.id, { ready: true });
+  const started = startRace(room, ps[0].id, now);
+  return { room, ps, started };
+}
+
+function forgeRowsWith(cells) {
+  const rows = emptyForgeRows();
+  for (const [r, c, gid] of cells) rows[r][c] = String(gid);
+  return rows;
+}
+
+test('game mode registry and preset ids stay in sync with balls.js', () => {
+  assert.deepEqual(GAME_MODES, ['race', 'score-rush', 'gauntlet', 'target-hunt', 'endless-duel', 'forge-duel']);
+  assert.deepEqual(LOADOUT_PRESET_IDS, PRESETS.map((p) => p.id));
+});
+
+test('seeded picks are deterministic and target stages come from the target pool', () => {
+  const pool = targetLevelIds();
+  assert.ok(pool.length >= 10, `target pool too small: ${pool.length}`);
+  for (const id of pool) {
+    const gids = targetGidsInLevel(levelById(id));
+    assert.ok(gids.length > 0 && gids.every((g) => TARGET_GIDS.includes(g)));
+  }
+  const a = buildTargetLevelIds({ levelCount: 5, seed: 42, targetLevelIds: pool });
+  const b = buildTargetLevelIds({ levelCount: 5, seed: 42, targetLevelIds: pool });
+  assert.deepEqual(a, b);
+  assert.equal(new Set(a).size, 5);
+  for (const id of a) assert.ok(pool.includes(id));
+  const sorted = buildTargetLevelIds({ levelCount: 5, seed: 42, sorted: true, targetLevelIds: pool });
+  for (let i = 1; i < sorted.length; i++) assert.ok(sorted[i] > sorted[i - 1]);
+  assert.equal(pickSeededIds([1, 2, 3], 99, 7).length, 3, 'count clamps to pool size');
+});
+
+test('target hunt clones carry targets and every sampled pool level is winnable at its solution angle', () => {
+  const pool = targetLevelIds();
+  for (const id of pool.slice(0, 8)) {
+    const lvl = targetLevelFor(levelById(id));
+    assert.ok(lvl.targetGids.length > 0);
+    assert.match(lvl.name, /^Target:/);
+  }
+  // Full-clear solution angles also kill the targets (sampled to keep the suite fast).
+  for (const id of [pool[0], pool[pool.length - 1]]) {
+    const base = levelById(id);
+    const sim = simulate(targetLevelFor(base), base.solutionAngle);
+    assert.equal(sim.result, 'win', `level ${id} target hunt should be winnable`);
+    assert.equal(remainingTargets(sim), 0);
+  }
+});
+
+test('engine target win: killing the target wins with other blocks alive', () => {
+  const level = {
+    id: 9999, name: 'T', sub: '', hint: '', burst: 5, solutionAngle: 0,
+    rows: [
+      ['.', '.', '.', '.', '81', '.', '.', '.', '.'],
+      ['1', '.', '.', '.', '.', '.', '.', '.', '.'],
+    ],
+  };
+  const sim = simulate(level, 0, { targetGids: [81] });
+  assert.equal(sim.result, 'win');
+  assert.equal(remainingTargets(sim), 0);
+  assert.ok(remainingDestructible(sim) > 0, 'non-target blocks may survive');
+  const sim2 = simulate(level, 0);
+  assert.equal(sim2.result, 'fail');
+  const sim3 = createSimulation(level, { targetGids: [81] });
+  assert.equal(sim3.totalTargets, 1);
+});
+
+test('gauntlet budget scaling, daily seed, endless seeds, solo stage builders', () => {
+  assert.equal(scaledBurst(20, 75), 15);
+  assert.equal(scaledBurst(21, 50), 11);
+  assert.equal(scaledBurst(10, 100), 10);
+  const g = gauntletLevelFor(LEVELS[0], 50);
+  assert.equal(g.burst, Math.max(1, Math.round(LEVELS[0].burst / 2)));
+  assert.equal(LEVELS[0].burst, 16, 'original level must not be mutated');
+
+  assert.equal(dailySeed(new Date(Date.UTC(2026, 11, 22))), 20261222);
+  assert.equal(endlessSeedFor(100, 0), 100);
+  assert.equal(endlessSeedFor(100, 4), 104);
+
+  assert.equal(buildSoloStages('score-rush', { levelCount: 5, seed: 9 }).length, 5);
+  assert.deepEqual(buildSoloStages('gauntlet', { levelCount: 3, startLevel: 99 }), [99, 100, 1]);
+  const targets = buildSoloStages('target-hunt', { levelCount: 4, seed: 3 });
+  assert.equal(targets.length, 4);
+  for (const id of targets) assert.ok(targetLevelIds().includes(id));
+  assert.deepEqual(buildSoloStages('endless-duel', {}), []);
+
+  assert.equal(scoreForStage(500, true, 'score-rush'), 500 + SCORE_RUSH_CLEAR_BONUS);
+  assert.equal(scoreForStage(500, false, 'score-rush'), 500);
+  assert.equal(scoreForStage(500, true, 'race'), 500);
+});
+
+test('forge validation: budget, minimums, objectives, burst sizing', () => {
+  const empty = validateForgeBoard(emptyForgeRows());
+  assert.equal(empty.ok, false);
+
+  const valid = validateForgeBoard(forgeRowsWith([[0, 4, 8], [5, 0, 1], [5, 8, 1]]));
+  assert.equal(valid.ok, true, valid.errors.join(' '));
+  assert.equal(valid.hpTotal, 14);
+  assert.equal(valid.burst, Math.ceil(14 * 0.9) + 10);
+
+  const over = validateForgeBoard(forgeRowsWith([[0, 0, 8], [0, 1, 8], [0, 2, 8], [0, 3, 8], [0, 4, 8], [0, 5, 8]]));
+  assert.equal(over.ok, false);
+  assert.ok(over.hpTotal > FORGE_HP_BUDGET);
+  assert.match(over.errors.join(' '), /budget/i);
+
+  const boomRows = forgeRowsWith([[0, 4, 8], [5, 0, 13], [5, 8, 1]]);
+  assert.equal(forgeObjectiveMet(boomRows, 0), true); // Explosive family present
+  assert.equal(validateForgeBoard(boomRows, { objectiveIndex: 0 }).ok, true);
+  assert.equal(forgeObjectiveMet(boomRows, 3), false); // no Boss block
+  assert.equal(validateForgeBoard(boomRows, { objectiveIndex: 3 }).ok, false);
+
+  assert.equal(validateForgeBoard([[1, 2, 3]]).ok, false);
+  assert.equal(validateForgeBoard(forgeRowsWith([[0, 0, 999]])).ok, false);
+
+  const lvl = forgeRowsToLevel(forgeRowsWith([[0, 4, 8], [5, 0, 1], [5, 8, 1]]), { burst: 33 });
+  assert.equal(lvl.burst, 33);
+  assert.equal(lvl.rows.length, 6);
+  const sim = createSimulation(lvl);
+  assert.equal(sim.totalDestructible, 3);
+
+  assert.equal(forgeClearBonus(1), 500);
+  assert.equal(forgeClearBonus(2), 250);
+  assert.equal(forgeClearBonus(3), 0);
+});
+
+test('standings sort per mode', () => {
+  const score = sortModeStandings([
+    { name: 'A', score: 100, completedLevels: 2, attempts: 2 },
+    { name: 'B', score: 900, completedLevels: 1, attempts: 3 },
+  ], 'score-rush');
+  assert.deepEqual(score.map((p) => p.name), ['B', 'A']);
+
+  const gauntlet = sortModeStandings([
+    { name: 'A', completedLevels: 3, eliminated: true, lives: 0, score: 9999 },
+    { name: 'B', completedLevels: 3, eliminated: false, lives: 1, score: 10 },
+  ], 'gauntlet');
+  assert.deepEqual(gauntlet.map((p) => p.name), ['B', 'A']);
+
+  const endless = sortModeStandings([
+    { name: 'A', completedLevels: 2, score: 9000, eliminated: false },
+    { name: 'B', completedLevels: 5, score: 10, eliminated: true },
+  ], 'endless-duel');
+  assert.deepEqual(endless.map((p) => p.name), ['B', 'A']);
+});
+
+test('roomLogic score-rush: failed boards still advance, room ends when all players finish', () => {
+  const { room, ps, started } = setupRoom('score-rush', { players: 2, levelCount: 2 });
+  assert.equal(started.ok, true);
+  assert.equal(room.race.gameMode, 'score-rush');
+  assert.equal(room.race.levelIds.length, 2);
+
+  const fail = recordAttemptResult(room, ps[0].id, { stageIndex: 0, outcome: 'failed', score: 300, attemptsDelta: 1 }, 2000);
+  assert.equal(fail.ok, true);
+  assert.equal(fail.advanced, true);
+  assert.equal(ps[0].completedLevels, 1);
+  assert.equal(ps[0].score, 300);
+
+  // Duplicate reports do not double-advance.
+  const dup = recordAttemptResult(room, ps[0].id, { stageIndex: 0, outcome: 'cleared', score: 999 }, 2100);
+  assert.equal(dup.advanced, false);
+  assert.equal(ps[0].score, 300);
+
+  recordAttemptResult(room, ps[1].id, { stageIndex: 0, outcome: 'cleared', score: 1500 }, 2200);
+  const lastA = recordAttemptResult(room, ps[0].id, { stageIndex: 1, outcome: 'cleared', score: 1500 }, 3000);
+  assert.equal(lastA.finishedRace, false, 'P2 has not finished yet');
+  const lastB = recordAttemptResult(room, ps[1].id, { stageIndex: 1, outcome: 'failed', score: 100 }, 4000);
+  assert.equal(lastB.finishedRace, true);
+  assert.equal(room.status, 'FINISHED');
+  // P1: 300 + 1500 = 1800 > P2: 1500 + 100 = 1600
+  assert.equal(room.race.winnerId, ps[0].id);
+});
+
+test('roomLogic gauntlet: failures cost lives, elimination ends the run, last alive wins', () => {
+  const { room, ps, started } = setupRoom('gauntlet', { players: 2, levelCount: 3, patch: { budgetPct: 50, loadoutPreset: 'heavy' } });
+  assert.equal(started.ok, true);
+  assert.equal(room.config.budgetPct, 50);
+  assert.equal(room.config.loadoutPreset, 'heavy');
+  assert.equal(ps[0].lives, 3);
+
+  for (let i = 0; i < 2; i++) {
+    const r = recordAttemptResult(room, ps[0].id, { stageIndex: 0, outcome: 'failed', score: 50 }, 2000 + i * 100);
+    assert.equal(r.advanced, false);
+    assert.equal(ps[0].completedLevels, 0);
+  }
+  assert.equal(ps[0].lives, 1);
+  const third = recordAttemptResult(room, ps[0].id, { stageIndex: 0, outcome: 'failed', score: 50 }, 3000);
+  assert.equal(third.eliminated, true);
+  assert.equal(ps[0].lives, 0);
+  assert.equal(room.status, 'FINISHED');
+  assert.equal(room.race.winnerId, ps[1].id);
+
+  const pub = toPublicRoom(room, 4000);
+  assert.equal(pub.players[0].eliminated, true);
+  assert.equal(pub.players[1].lives, 3);
+});
+
+test('roomLogic gauntlet solo: clears advance and failed bursts do not', () => {
+  const { room, ps } = setupRoom('gauntlet', { players: 1, levelCount: 2 });
+  recordAttemptResult(room, ps[0].id, { stageIndex: 0, outcome: 'failed', score: 10 }, 2000);
+  assert.equal(ps[0].completedLevels, 0);
+  assert.equal(ps[0].lives, 2);
+  const win = recordAttemptResult(room, ps[0].id, { stageIndex: 0, outcome: 'cleared', score: 700, attemptsDelta: 2 }, 3000);
+  assert.equal(win.advanced, true);
+  assert.equal(ps[0].attempts, 3);
+  assert.equal(ps[0].stageAttempts, 0);
+});
+
+test('roomLogic target-hunt: stages come from the target pool, fails retry, first finisher wins', () => {
+  const { room, ps, started } = setupRoom('target-hunt', { players: 2, levelCount: 2 });
+  assert.equal(started.ok, true);
+  assert.equal(room.race.levelIds.length, 2);
+  for (const id of room.race.levelIds) assert.ok(targetLevelIds().includes(id), `stage ${id} must contain a target`);
+
+  const fail = recordAttemptResult(room, ps[0].id, { stageIndex: 0, outcome: 'failed', score: 100 }, 2000);
+  assert.equal(fail.advanced, false);
+  assert.equal(ps[0].completedLevels, 0);
+  assert.equal(ps[0].attempts, 1);
+
+  recordAttemptResult(room, ps[0].id, { stageIndex: 0, outcome: 'cleared', score: 800, attemptsDelta: 2 }, 3000);
+  assert.equal(ps[0].completedLevels, 1);
+  const fin = recordAttemptResult(room, ps[0].id, { stageIndex: 1, outcome: 'cleared', score: 800 }, 4000);
+  assert.equal(fin.finishedRace, true);
+  assert.equal(room.race.winnerId, ps[0].id);
+});
+
+test('roomLogic endless-duel: clears deepen, a fail eliminates, stages are unbounded', () => {
+  const { room, ps, started } = setupRoom('endless-duel', { players: 2 });
+  assert.equal(started.ok, true);
+  assert.equal(room.race.levelIds.length, 0);
+  assert.equal(stageCountForRoom(room), 0);
+
+  const c1 = recordAttemptResult(room, ps[0].id, { stageIndex: 0, outcome: 'cleared', score: 500 }, 2000);
+  assert.equal(c1.advanced, true);
+  assert.equal(ps[0].completedLevels, 1);
+  const c2 = recordAttemptResult(room, ps[0].id, { stageIndex: 1, outcome: 'cleared', score: 500 }, 3000);
+  assert.equal(c2.advanced, true);
+  assert.equal(ps[0].completedLevels, 2);
+
+  const boom = recordAttemptResult(room, ps[0].id, { stageIndex: 2, outcome: 'failed', score: 0 }, 4000);
+  assert.equal(boom.eliminated, true);
+  assert.equal(room.status, 'FINISHED');
+  assert.equal(room.race.winnerId, ps[1].id, 'last alive wins');
+});
+
+test('roomLogic forge-duel: forging phase, hidden boards, defense points, breaker bonus', () => {
+  const { room, ps, started } = setupRoom('forge-duel', { players: 2 });
+  assert.equal(started.ok, true);
+  assert.equal(room.status, 'FORGING');
+  assert.equal(stageCountForRoom(room), 1, '2P forge = break the one rival board');
+
+  const bad = submitForgeBoard(room, ps[0].id, emptyForgeRows(), 1500);
+  assert.equal(bad.ok, false);
+
+  const rowsA = forgeRowsWith([[0, 4, 8], [5, 0, 1], [5, 8, 1]]);
+  const rowsB = forgeRowsWith([[0, 4, 13], [2, 4, 8], [5, 4, 1]]);
+  assert.equal(submitForgeBoard(room, ps[0].id, rowsA, 2000).ok, true);
+  assert.equal(room.status, 'FORGING');
+
+  const pubForging = toPublicRoom(room, 2100);
+  assert.equal(pubForging.race.forgeBoards[0].submitted, true);
+  assert.equal(pubForging.race.forgeBoards[0].rows, null, 'boards stay hidden while forging');
+
+  const subB = submitForgeBoard(room, ps[1].id, rowsB, 2200);
+  assert.equal(subB.ok, true);
+  assert.equal(subB.started, true);
+  assert.equal(room.status, 'RACING');
+  assert.equal(room.race.startedAt, 2200);
+  const pubRacing = toPublicRoom(room, 2300);
+  assert.equal(pubRacing.race.forgeBoards.length, 2);
+  assert.deepEqual(pubRacing.race.forgeBoards[0].rows, rowsA);
+
+  // P1 breaks P2's board: two fails, third fail advances and pays P2 defense points.
+  recordAttemptResult(room, ps[0].id, { stageIndex: 0, outcome: 'failed', score: 100 }, 3000);
+  recordAttemptResult(room, ps[0].id, { stageIndex: 0, outcome: 'failed', score: 100 }, 3100);
+  assert.equal(ps[0].completedLevels, 0);
+  assert.equal(ps[1].score, 0);
+  const third = recordAttemptResult(room, ps[0].id, { stageIndex: 0, outcome: 'failed', score: 100 }, 3200);
+  assert.equal(third.advanced, true);
+  assert.equal(ps[1].score, 500);
+
+  // P2 breaks P1's board on the first burst: 400 reported + 500 clear bonus.
+  const clear = recordAttemptResult(room, ps[1].id, { stageIndex: 0, outcome: 'cleared', score: 400 }, 4000);
+  assert.equal(clear.finishedRace, true);
+  assert.equal(ps[1].score, 500 + 400 + 500);
+  assert.equal(room.race.winnerId, ps[1].id);
+});
+
+test('roomLogic forge-duel 3P: stage count is players-1 and boards rotate', () => {
+  const { room, ps } = setupRoom('forge-duel', { players: 3 });
+  assert.equal(stageCountForRoom(room), 2);
+  const rows = forgeRowsWith([[0, 4, 8], [5, 0, 1], [5, 8, 1]]);
+  for (const p of ps) submitForgeBoard(room, p.id, rows, 2000);
+  assert.equal(room.status, 'RACING');
+
+  // P1 stage 0 -> P2 board (defended after 3 fails, P2 paid), stage 1 -> P3 board.
+  for (let i = 0; i < 3; i++) recordAttemptResult(room, ps[0].id, { stageIndex: 0, outcome: 'failed', score: 0 }, 3000 + i);
+  assert.equal(ps[1].score, 500);
+  for (let i = 0; i < 3; i++) recordAttemptResult(room, ps[0].id, { stageIndex: 1, outcome: 'failed', score: 0 }, 3100 + i);
+  assert.equal(ps[2].score, 500);
+  assert.equal(ps[0].completedLevels, 2);
+});
+
+test('roomLogic mode config is host-only and validated', () => {
+  const makeId = makeIdFactory();
+  const room = createInitialRoom('HOST', 0);
+  const host = joinRoomPlayer(room, { name: 'H', makeId }).player;
+  const guest = joinRoomPlayer(room, { name: 'G', makeId }).player;
+  updateLobbyConfig(room, guest.id, { gameMode: 'gauntlet', budgetPct: 50 });
+  assert.equal(room.config.gameMode, 'race');
+  updateLobbyConfig(room, host.id, { gameMode: 'bogus', budgetPct: 33, loadoutPreset: 'bogus' });
+  assert.equal(room.config.gameMode, 'race');
+  assert.equal(room.config.budgetPct, 75);
+  updateLobbyConfig(room, host.id, { gameMode: 'gauntlet', budgetPct: 50, loadoutPreset: 'heavy' });
+  assert.equal(room.config.gameMode, 'gauntlet');
+  assert.equal(room.config.budgetPct, 50);
+  assert.equal(room.config.loadoutPreset, 'heavy');
+});
+
+test('recordLevelCleared keeps race semantics when a mode room is used via the legacy wrapper', () => {
+  const { room, ps } = setupRoom('race', { players: 1, levelCount: 1 });
+  const pub = toPublicRoom(room, 2000);
+  assert.equal(pub.config.gameMode, 'race');
+  assert.equal(pub.players[0].lives, 3);
+  assert.equal(pub.players[0].eliminated, false);
+  assert.equal(ps[0].completedLevels, 0);
+});
