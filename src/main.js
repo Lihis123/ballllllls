@@ -15,6 +15,19 @@ import {
 } from './modes.js';
 import { RaceClient, resolveRaceServerUrl } from './net/client.js';
 import {
+  BOARD_META,
+  boardBaseId,
+  dailyBoardKey,
+  formatDailyBoardDate,
+  formatLeaderboardMetric,
+} from './net/leaderboardLogic.js';
+import {
+  fetchLeaderboard,
+  flushPendingSubmissions,
+  renameLeaderboardPlayer,
+  submitLeaderboardScore,
+} from './net/leaderboardClient.js';
+import {
   DEFAULT_RACE_SERVER_URL, PUBLIC_GAME_URL, GAME_MODES, GAME_MODE_LABELS, formatRaceTime, formatRaceTimePrecise,
   normalizeRoomCode, sanitizePlayerName, sortModeStandings, sortRaceStandings,
 } from './net/protocol.js';
@@ -514,7 +527,7 @@ $('btn-retry').addEventListener('click', retryCurrentLevel);
 window.addEventListener('keydown', e => {
   const tag = document.activeElement?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-  if ($('dialog-race-lobby').open || $('dialog-race-finish').open || $('dialog-qr').open) return;
+  if ($('dialog-race-lobby').open || $('dialog-race-finish').open || $('dialog-qr').open || $('dialog-leaderboard')?.open) return;
   if (screen === 'forge') return;
   if (!$('screen-result').classList.contains('hidden')) {
     if (e.code === 'Space' || e.code === 'Enter') {
@@ -570,6 +583,7 @@ $('btn-endless').addEventListener('click', () => {
   startLevel(lvl, 'endless');
 });
 $('btn-modes').addEventListener('click', () => { AudioSys.ensure(); openScreen('screen-modes'); });
+$('btn-leaderboard').addEventListener('click', () => { AudioSys.ensure(); openLeaderboard(); });
 document.querySelectorAll('.solo-mode-btn').forEach(b => {
   b.addEventListener('click', () => startSoloMode(b.dataset.mode));
 });
@@ -708,6 +722,7 @@ function startSoloMode(gm) {
 // ---------------- new game modes: result handling ----------------
 function showModeResult(gm, win) {
   resultShown = true;
+  resetResultLeaderboardUI();
   const isMP = mode === 'race';
   const title = $('result-title'), starsEl = $('result-stars');
   title.classList.toggle('fail', !win);
@@ -785,6 +800,9 @@ function showModeResult(gm, win) {
       + ` Running total ${runningTotal.toLocaleString()} · Board ${idx + 1}/${total}.`
       + (isFinal ? (isMP ? ' Waiting for final standings…' : ' Run complete — start a new one from the modes menu!') : '');
     if (!isFinal) advanceNext('NEXT BOARD ›');
+    if (!isMP && isFinal && soloSession) {
+      submitOnlineScore('score-rush', { score: soloSession.score, clears: soloSession.clears });
+    }
     if (win) AudioSys.winSnd(); else AudioSys.failSnd();
   } else if (gm === 'gauntlet') {
     let livesNow = isMP ? (mpModeState?.lives ?? GAUNTLET_LIVES) : soloSession.lives;
@@ -801,6 +819,9 @@ function showModeResult(gm, win) {
       $('result-text').textContent = `Cleared with ♥ ${livesNow} ${livesNow === 1 ? 'life' : 'lives'} left · +${stageScore.toLocaleString()} pts. Board ${idx + 1}/${total}.`
         + (isFinal ? (isMP ? ' Waiting for final standings…' : ' Ladder complete — on to the modes menu!') : '');
       if (!isFinal) advanceNext('NEXT BOARD ›');
+      if (!isMP && isFinal && soloSession) {
+        submitOnlineScore('gauntlet', { clears: soloSession.clears, score: soloSession.score });
+      }
       AudioSys.winSnd();
     } else {
       title.textContent = livesNow > 0 ? 'BURST SPENT…' : 'ELIMINATED';
@@ -811,6 +832,8 @@ function showModeResult(gm, win) {
       if (livesNow > 0) {
         btnRetry.textContent = `TRY AGAIN (♥ ${livesNow})`;
         btnRetry.classList.remove('hidden');
+      } else if (!isMP && soloSession && (soloSession.clears > 0 || soloSession.score > 0)) {
+        submitOnlineScore('gauntlet', { clears: soloSession.clears, score: soloSession.score });
       }
       AudioSys.failSnd();
     }
@@ -821,6 +844,9 @@ function showModeResult(gm, win) {
       starsEl.innerHTML = '★'.repeat(Math.max(1, computeStars()));
       $('result-text').textContent = `Target down in ${isMP ? raceStageAttempts : 1} burst${isMP && raceStageAttempts === 1 ? '' : 's'} · +${sim.score.toLocaleString()} pts.` + (isFinal ? (isMP ? ' Waiting for final standings…' : '') : ' Next target awaited.');
       if (!isFinal) advanceNext('NEXT TARGET ›');
+      if (!isMP && isFinal && soloSession) {
+        submitOnlineScore('target-hunt', { clears: soloSession.clears, score: soloSession.score });
+      }
       AudioSys.winSnd();
     } else {
       const left = remainingTargets(sim);
@@ -838,7 +864,10 @@ function showModeResult(gm, win) {
       starsEl.innerHTML = '★';
       $('result-text').textContent = `The blocks fall. Dive deeper? Total score ${runningTotal.toLocaleString()}.`;
       if (isMP) showNext('NEXT DEPTH ›', goNextMP);
-      else showNext('NEXT DEPTH ›', () => { soloSession.depth += 1; loadSoloStage(); });
+      else {
+        showNext('NEXT DEPTH ›', () => { soloSession.depth += 1; loadSoloStage(); });
+        submitOnlineScore(dailyBoardKey(), { depth: soloSession.clears, score: soloSession.score });
+      }
       AudioSys.winSnd();
       burstFx(FIELD_W / 2, 300, '#ffd23f', 36, 360, 0.9, 5);
     } else {
@@ -883,6 +912,7 @@ function showModeResult(gm, win) {
 }
 function showResult() {
   resultShown = true;
+  resetResultLeaderboardUI();
   const win = sim.result === 'win';
   const title = $('result-title'), starsEl = $('result-stars');
   title.classList.toggle('fail', !win);
@@ -945,7 +975,12 @@ function showResult() {
       else { const seed = (Date.now() % 100000) + 1; const lvl = generateEndless(seed); lvl._endless = true; lvl._seed = seed; endlessDepth = 1; bankedScore = 0; startLevel(lvl, 'endless'); }
     };
     $('btn-result-retry').classList.add('hidden');
-    if (win) AudioSys.winSnd(); else AudioSys.failSnd();
+    if (win) {
+      submitOnlineScore('endless', { depth: endlessDepth, score: bankedScore });
+      AudioSys.winSnd();
+    } else {
+      AudioSys.failSnd();
+    }
     openScreen('screen-result'); return;
   }
   $('btn-result-retry').classList.remove('hidden');
@@ -956,6 +991,10 @@ function showResult() {
     progress.scores[currentLevel.id] = Math.max(progress.scores[currentLevel.id] || 0, sim.score);
     progress.unlocked = Math.max(progress.unlocked, Math.min(LEVELS.length, currentLevel.id + 1));
     saveProgress();
+    const campaignTotals = getCampaignTotals();
+    if (campaignTotals.score > 0) {
+      submitOnlineScore('campaign', campaignTotals);
+    }
     title.textContent = currentLevel.id === LEVELS.length ? 'YOU BEAT THE GAME!' : 'LEVEL CLEAR!';
     starsEl.innerHTML = [1, 2, 3].map(i => i <= stars ? '★' : '<span class="dim-star">★</span>').join('');
     $('result-text').textContent = stars === 3
@@ -1755,6 +1794,9 @@ function submitForgeBoardSolo() {
   if (soloSession) { soloSession.score += pts; soloSession.clears += 1; }
   forgeBestScore = Math.max(forgeBestScore, soloSession?.score || 0);
   store.set('bbb_forge_best', forgeBestScore);
+  if (soloSession) {
+    submitOnlineScore('forge-duel', { score: soloSession.score, clears: soloSession.clears }, { showOnResult: false });
+  }
   forgeFlash = `Submitted! +${pts.toLocaleString()} pts (first-try bonus included). Total ${soloSession.score.toLocaleString()}. Next objective unlocked.`;
   forgeObjectiveIdx = (forgeObjectiveIdx + 1) % FORGE_OBJECTIVES.length;
   forgeRows = emptyForgeRows();
@@ -2425,6 +2467,238 @@ if ('CommandEvent' in window) {
   });
 }
 
+// ---------------- global online leaderboard ----------------
+let activeLbTab = 'endless';
+let activeLbBoard = 'endless';
+let lastResultLbBoard = 'endless';
+let lbLoadSeq = 0;
+let campaignAutoSynced = false;
+
+function getCampaignTotals() {
+  const score = Object.values(progress.scores || {}).reduce((acc, v) => acc + (Number(v) || 0), 0);
+  const clears = Object.keys(progress.stars || {}).length;
+  const stars = Object.values(progress.stars || {}).reduce((acc, v) => acc + (Number(v) || 0), 0);
+  return { score, clears, stars };
+}
+
+function resetResultLeaderboardUI() {
+  const statusEl = $('result-lb-status');
+  const btnEl = $('btn-result-lb');
+  if (statusEl) {
+    statusEl.textContent = '';
+    statusEl.classList.add('hidden');
+  }
+  if (btnEl) btnEl.classList.add('hidden');
+}
+
+function resolveLbBoardKey(tabId) {
+  return tabId === 'daily' ? dailyBoardKey() : tabId;
+}
+
+async function submitOnlineScore(board, payload, { showOnResult = true } = {}) {
+  lastResultLbBoard = board;
+  const statusEl = $('result-lb-status');
+  const btnEl = $('btn-result-lb');
+  if (showOnResult && statusEl) {
+    statusEl.textContent = 'Saving to global leaderboard…';
+    statusEl.classList.remove('hidden');
+  }
+  try {
+    const res = await submitLeaderboardScore({
+      board,
+      name: settings.playerName || 'Player',
+      ...payload,
+    });
+    if (showOnResult && statusEl) {
+      if (res?.rank) {
+        statusEl.textContent = res.improved
+          ? `🏆 New global best! Rank #${res.rank} of ${res.totalPlayers}`
+          : `Global rank #${res.rank} of ${res.totalPlayers}`;
+      } else {
+        statusEl.textContent = 'Saved to global leaderboard';
+      }
+      statusEl.classList.remove('hidden');
+    }
+    if (showOnResult && btnEl) btnEl.classList.remove('hidden');
+    return res;
+  } catch {
+    if (showOnResult && statusEl) {
+      statusEl.textContent = 'Offline — score queued to sync later';
+      statusEl.classList.remove('hidden');
+    }
+    return null;
+  }
+}
+
+function syncLbTabs(tabId) {
+  document.querySelectorAll('#lb-tabs .lb-tab').forEach(btn => {
+    btn.setAttribute('aria-selected', btn.dataset.board === tabId ? 'true' : 'false');
+  });
+}
+
+function renderLeaderboardRows(data) {
+  const baseBoard = boardBaseId(data.board || activeLbBoard);
+  const meBanner = $('lb-me-banner');
+  const statusEl = $('lb-status');
+  const listEl = $('lb-list');
+  listEl.replaceChildren();
+
+  if (data.playerEntry) {
+    const m = formatLeaderboardMetric(baseBoard, data.playerEntry);
+    const left = document.createElement('span');
+    left.textContent = `Your rank: #${data.playerEntry.rank} of ${data.totalPlayers}`;
+    const right = document.createElement('span');
+    right.textContent = `${m.primary} · ${m.secondary}`;
+    meBanner.replaceChildren(left, right);
+    meBanner.hidden = false;
+  } else {
+    meBanner.hidden = true;
+  }
+
+  const entries = data.entries || [];
+  if (!entries.length) {
+    statusEl.classList.remove('error');
+    statusEl.textContent = 'No scores posted yet — be the first on the board!';
+    return;
+  }
+
+  statusEl.classList.remove('error');
+  statusEl.textContent = `Top ${entries.length} of ${data.totalPlayers} player${data.totalPlayers === 1 ? '' : 's'}`;
+
+  for (const row of entries) {
+    const li = document.createElement('li');
+    li.className = 'lb-row' + (row.isSelf ? ' is-self' : '');
+
+    const rankEl = document.createElement('span');
+    rankEl.className = 'lb-rank' + (row.rank <= 3 ? ` medal-${row.rank}` : '');
+    rankEl.textContent = row.rank === 1 ? '🥇' : row.rank === 2 ? '🥈' : row.rank === 3 ? '🥉' : `#${row.rank}`;
+
+    const playerEl = document.createElement('span');
+    playerEl.className = 'lb-player';
+    const nameSpan = document.createElement('span');
+    nameSpan.textContent = row.name || 'Player';
+    playerEl.appendChild(nameSpan);
+    if (row.isSelf) {
+      const pill = document.createElement('span');
+      pill.className = 'lb-you-pill';
+      pill.textContent = 'YOU';
+      playerEl.appendChild(pill);
+    }
+
+    const metricsEl = document.createElement('div');
+    metricsEl.className = 'lb-metrics';
+    const m = formatLeaderboardMetric(baseBoard, row);
+    const prim = document.createElement('div');
+    prim.className = 'lb-primary';
+    prim.textContent = m.primary;
+    const sec = document.createElement('div');
+    sec.className = 'lb-secondary';
+    sec.textContent = m.secondary;
+    metricsEl.append(prim, sec);
+
+    li.append(rankEl, playerEl, metricsEl);
+    listEl.appendChild(li);
+  }
+}
+
+async function loadLeaderboardTab(tabId = activeLbTab) {
+  activeLbTab = tabId;
+  activeLbBoard = resolveLbBoardKey(tabId);
+  syncLbTabs(tabId);
+  const base = boardBaseId(activeLbBoard);
+  const meta = BOARD_META[base] || BOARD_META.endless;
+  const dailyDate = formatDailyBoardDate(activeLbBoard);
+  $('lb-board-desc').textContent = dailyDate ? `${meta.desc} (${dailyDate} UTC)` : meta.desc;
+
+  const statusEl = $('lb-status');
+  const listEl = $('lb-list');
+  const meBanner = $('lb-me-banner');
+  statusEl.classList.remove('error');
+  statusEl.textContent = 'Loading highscores…';
+  meBanner.hidden = true;
+  listEl.replaceChildren();
+
+  const seq = ++lbLoadSeq;
+  try {
+    let data = await fetchLeaderboard(activeLbBoard, { limit: 50 });
+    if (seq !== lbLoadSeq) return;
+
+    // Auto-sync existing local campaign progress once if the player isn't on the board yet.
+    if (base === 'campaign' && !data.playerEntry && !campaignAutoSynced) {
+      const totals = getCampaignTotals();
+      if (totals.score > 0) {
+        campaignAutoSynced = true;
+        try {
+          await submitLeaderboardScore({
+            board: 'campaign',
+            name: settings.playerName || 'Player',
+            ...totals,
+          });
+          data = await fetchLeaderboard(activeLbBoard, { limit: 50 });
+          if (seq !== lbLoadSeq) return;
+        } catch {
+          // Non-fatal; render the fetched leaderboard as-is.
+        }
+      }
+    }
+
+    renderLeaderboardRows(data);
+  } catch (err) {
+    if (seq !== lbLoadSeq) return;
+    statusEl.classList.add('error');
+    statusEl.textContent = err?.message || 'Could not load global highscores.';
+  }
+}
+
+function openLeaderboard(boardKey = null) {
+  const dialog = $('dialog-leaderboard');
+  if (!dialog) return;
+  $('lb-name').value = settings.playerName || '';
+  $('lb-name-status').hidden = true;
+  if (boardKey) {
+    activeLbTab = boardKey.startsWith('endless-duel:') ? 'daily' : boardKey;
+  }
+  if (!dialog.open) dialog.showModal();
+  flushPendingSubmissions(settings.playerName || 'Player').catch(() => {});
+  loadLeaderboardTab(activeLbTab);
+}
+
+function closeLeaderboard() {
+  const dialog = $('dialog-leaderboard');
+  if (dialog?.open) dialog.close();
+}
+
+$('btn-result-lb').addEventListener('click', () => {
+  AudioSys.ensure();
+  openLeaderboard(lastResultLbBoard);
+});
+$('btn-lb-close').addEventListener('click', closeLeaderboard);
+$('btn-lb-refresh').addEventListener('click', () => loadLeaderboardTab(activeLbTab));
+$('lb-tabs').addEventListener('click', e => {
+  const tab = e.target.closest('.lb-tab');
+  if (!tab) return;
+  loadLeaderboardTab(tab.dataset.board);
+});
+$('btn-lb-save-name').addEventListener('click', async () => {
+  const clean = sanitizePlayerName($('lb-name').value, '');
+  settings.playerName = clean;
+  saveSettings();
+  if ($('race-name')) $('race-name').value = clean;
+  const statusEl = $('lb-name-status');
+  statusEl.textContent = 'Saving name…';
+  statusEl.hidden = false;
+  try {
+    await renameLeaderboardPlayer(clean || 'Player');
+    statusEl.textContent = `Saved as "${clean || 'Player'}"`;
+    loadLeaderboardTab(activeLbTab);
+  } catch (err) {
+    statusEl.textContent = err?.message || 'Saved locally (offline).';
+  }
+});
+$('dialog-leaderboard').addEventListener('click', e => {
+  if (e.target === $('dialog-leaderboard')) closeLeaderboard();
+});
+
 // ---------------- boot ----------------
 resize();
 buildLoadoutUI();
@@ -2448,6 +2722,7 @@ window.BBB = {
   get raceRoom() { return raceRoom; },
   get raceClient() { return raceClient; },
   openRaceLobby,
+  openLeaderboard,
   openQrDialog,
   previewRaceFinish(outcome = 'win') {
     const win = outcome !== 'lose';

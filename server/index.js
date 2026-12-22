@@ -1,6 +1,18 @@
 // Cloudflare Worker + SQLite Durable Object backend for BALLLLLLLS! 1-4P Race.
 import { DurableObject } from 'cloudflare:workers';
-import { generateRoomCode, normalizeRoomCode } from '../src/net/protocol.js';
+import { generateRoomCode, normalizeRoomCode, sanitizePlayerName } from '../src/net/protocol.js';
+import {
+  LEADERBOARD_LIMIT_DEFAULT,
+  LEADERBOARD_LIMIT_MAX,
+  LEADERBOARD_MAX_STORED,
+  boardBaseId,
+  isBetterScore,
+  normalizeBoardKey,
+  normalizePlayerId,
+  rankAheadWhereClause,
+  sqlOrderByForBoard,
+  validateScoreSubmission,
+} from '../src/net/leaderboardLogic.js';
 import {
   createInitialRoom,
   handlePlayerDisconnect,
@@ -21,11 +33,10 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Headers': 'Content-Type',
 };
 
-function jsonResponse(body, status = 200) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'Content-Type': 'application/json', ...CORS_HEADERS },
-  });
+function jsonResponse(body, status = 200, { noStore = false } = {}) {
+  const headers = { 'Content-Type': 'application/json', ...CORS_HEADERS };
+  if (noStore) headers['Cache-Control'] = 'no-store';
+  return new Response(JSON.stringify(body), { status, headers });
 }
 
 function makeId(prefix) {
@@ -79,6 +90,32 @@ export default {
       fwdUrl.pathname = '/ws';
       fwdUrl.searchParams.set('code', code);
       return stub.fetch(new Request(fwdUrl.toString(), request));
+    }
+
+    if (url.pathname === '/api/leaderboard' && (request.method === 'GET' || request.method === 'POST')) {
+      const stub = env.LEADERBOARDS.get(env.LEADERBOARDS.idFromName('global'));
+      const fwdUrl = new URL(request.url);
+      fwdUrl.hostname = 'leaderboard.internal';
+      fwdUrl.protocol = 'https:';
+      fwdUrl.pathname = '/scores';
+      const headers = new Headers(request.headers);
+      headers.set('X-Client-IP', request.headers.get('CF-Connecting-IP') || '');
+      return stub.fetch(new Request(fwdUrl.toString(), {
+        method: request.method,
+        headers,
+        body: request.method === 'POST' ? request.body : undefined,
+      }));
+    }
+
+    if (url.pathname === '/api/leaderboard/rename' && request.method === 'POST') {
+      const stub = env.LEADERBOARDS.get(env.LEADERBOARDS.idFromName('global'));
+      const headers = new Headers(request.headers);
+      headers.set('X-Client-IP', request.headers.get('CF-Connecting-IP') || '');
+      return stub.fetch(new Request('https://leaderboard.internal/rename', {
+        method: 'POST',
+        headers,
+        body: request.body,
+      }));
     }
 
     return jsonResponse({ error: 'Not found.' }, 404);
@@ -326,5 +363,263 @@ export class RaceRoom extends DurableObject {
 
   async webSocketError(ws) {
     await this.webSocketClose(ws);
+  }
+}
+
+const LB_MAX_BODY_BYTES = 4096;
+const LB_RATE_WINDOW_MS = 60_000;
+const LB_RATE_MAX_WRITES = 15;
+
+function toPublicEntry(row, rank, selfPlayerId) {
+  return {
+    rank,
+    name: row.name,
+    score: Number(row.score) || 0,
+    depth: Number(row.depth) || 0,
+    clears: Number(row.clears) || 0,
+    stars: Number(row.stars) || 0,
+    updatedAt: Number(row.updated_at) || 0,
+    isSelf: Boolean(selfPlayerId && row.player_id === selfPlayerId),
+  };
+}
+
+export class Leaderboard extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.rateHits = new Map();
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS scores (
+        board TEXT NOT NULL,
+        player_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        score INTEGER NOT NULL DEFAULT 0,
+        depth INTEGER NOT NULL DEFAULT 0,
+        clears INTEGER NOT NULL DEFAULT 0,
+        stars INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (board, player_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_scores_score
+        ON scores (board, score DESC, clears DESC, updated_at ASC);
+      CREATE INDEX IF NOT EXISTS idx_scores_depth
+        ON scores (board, depth DESC, score DESC, updated_at ASC);
+      CREATE INDEX IF NOT EXISTS idx_scores_clears
+        ON scores (board, clears DESC, score DESC, updated_at ASC);
+    `);
+  }
+
+  checkRateLimit(key) {
+    const now = Date.now();
+    const cutoff = now - LB_RATE_WINDOW_MS;
+    if (this.rateHits.size > 500) {
+      for (const [k, hits] of this.rateHits) {
+        const recent = hits.filter((t) => t > cutoff);
+        if (recent.length === 0) this.rateHits.delete(k);
+        else this.rateHits.set(k, recent);
+      }
+    }
+    const list = (this.rateHits.get(key) || []).filter((t) => t > cutoff);
+    if (list.length >= LB_RATE_MAX_WRITES) {
+      this.rateHits.set(key, list);
+      return false;
+    }
+    list.push(now);
+    this.rateHits.set(key, list);
+    return true;
+  }
+
+  async readJsonBody(request) {
+    const text = await request.text();
+    if (text.length > LB_MAX_BODY_BYTES) {
+      return { ok: false, error: 'Request body too large.' };
+    }
+    try {
+      return { ok: true, body: JSON.parse(text) };
+    } catch {
+      return { ok: false, error: 'Invalid JSON body.' };
+    }
+  }
+
+  computeRank(board, baseBoard, row) {
+    const ahead = rankAheadWhereClause(baseBoard, row);
+    const res = this.sql.exec(
+      `SELECT COUNT(*) AS cnt FROM scores WHERE board = ? AND ${ahead.sql}`,
+      board,
+      ...ahead.params,
+    ).one();
+    return (Number(res?.cnt) || 0) + 1;
+  }
+
+  countBoard(board) {
+    const res = this.sql.exec(
+      'SELECT COUNT(*) AS cnt FROM scores WHERE board = ?',
+      board,
+    ).one();
+    return Number(res?.cnt) || 0;
+  }
+
+  pruneBoard(board, baseBoard) {
+    const total = this.countBoard(board);
+    if (total <= LEADERBOARD_MAX_STORED) return;
+    const orderBy = sqlOrderByForBoard(baseBoard);
+    this.sql.exec(
+      `DELETE FROM scores
+       WHERE board = ?
+         AND player_id NOT IN (
+           SELECT player_id FROM scores
+           WHERE board = ?
+           ORDER BY ${orderBy}
+           LIMIT ?
+         )`,
+      board,
+      board,
+      LEADERBOARD_MAX_STORED,
+    );
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    const clientIp = (request.headers.get('X-Client-IP') || '').trim();
+
+    if (url.pathname === '/scores' && request.method === 'GET') {
+      const rawBoard = url.searchParams.get('board') || 'endless';
+      const board = normalizeBoardKey(rawBoard);
+      if (!board) {
+        return jsonResponse({ error: 'Unknown leaderboard board.' }, 400, { noStore: true });
+      }
+      const baseBoard = boardBaseId(board);
+      const rawLimit = Math.floor(Number(url.searchParams.get('limit')) || LEADERBOARD_LIMIT_DEFAULT);
+      const limit = Math.max(1, Math.min(LEADERBOARD_LIMIT_MAX, rawLimit));
+      const playerId = normalizePlayerId(url.searchParams.get('playerId') || '');
+      const orderBy = sqlOrderByForBoard(baseBoard);
+
+      const rows = this.sql.exec(
+        `SELECT player_id, name, score, depth, clears, stars, updated_at
+         FROM scores
+         WHERE board = ?
+         ORDER BY ${orderBy}
+         LIMIT ?`,
+        board,
+        limit,
+      ).toArray();
+
+      const totalPlayers = this.countBoard(board);
+      const entries = rows.map((row, idx) => toPublicEntry(row, idx + 1, playerId));
+
+      let playerEntry = null;
+      if (playerId) {
+        const selfRow = this.sql.exec(
+          `SELECT player_id, name, score, depth, clears, stars, updated_at
+           FROM scores
+           WHERE board = ? AND player_id = ?`,
+          board,
+          playerId,
+        ).toArray()[0];
+        if (selfRow) {
+          const rank = this.computeRank(board, baseBoard, selfRow);
+          playerEntry = toPublicEntry(selfRow, rank, playerId);
+        }
+      }
+
+      return jsonResponse({
+        ok: true,
+        board,
+        baseBoard,
+        totalPlayers,
+        entries,
+        playerEntry,
+      }, 200, { noStore: true });
+    }
+
+    if (url.pathname === '/scores' && request.method === 'POST') {
+      const parsed = await this.readJsonBody(request);
+      if (!parsed.ok) {
+        return jsonResponse({ error: parsed.error }, 400, { noStore: true });
+      }
+      const validation = validateScoreSubmission(parsed.body, Date.now());
+      if (!validation.ok) {
+        return jsonResponse({ error: validation.error }, 400, { noStore: true });
+      }
+      const { entry } = validation;
+      const rateKey = clientIp || entry.playerId;
+      if (!this.checkRateLimit(rateKey)) {
+        return jsonResponse({ error: 'Too many score submissions. Please wait a minute.' }, 429, { noStore: true });
+      }
+
+      const existing = this.sql.exec(
+        `SELECT player_id, name, score, depth, clears, stars, updated_at
+         FROM scores
+         WHERE board = ? AND player_id = ?`,
+        entry.board,
+        entry.playerId,
+      ).toArray()[0];
+
+      let improved = false;
+      if (!existing || isBetterScore(entry.baseBoard, entry, existing)) {
+        this.sql.exec(
+          `INSERT OR REPLACE INTO scores (board, player_id, name, score, depth, clears, stars, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          entry.board,
+          entry.playerId,
+          entry.name,
+          entry.score,
+          entry.depth,
+          entry.clears,
+          entry.stars,
+          entry.updatedAt,
+        );
+        improved = true;
+      } else if (existing.name !== entry.name) {
+        this.sql.exec(
+          'UPDATE scores SET name = ? WHERE board = ? AND player_id = ?',
+          entry.name,
+          entry.board,
+          entry.playerId,
+        );
+      }
+
+      this.pruneBoard(entry.board, entry.baseBoard);
+
+      const savedRow = this.sql.exec(
+        `SELECT player_id, name, score, depth, clears, stars, updated_at
+         FROM scores
+         WHERE board = ? AND player_id = ?`,
+        entry.board,
+        entry.playerId,
+      ).toArray()[0];
+
+      const totalPlayers = this.countBoard(entry.board);
+      const rank = savedRow ? this.computeRank(entry.board, entry.baseBoard, savedRow) : null;
+
+      return jsonResponse({
+        ok: true,
+        board: entry.board,
+        improved,
+        rank,
+        totalPlayers,
+        entry: savedRow ? toPublicEntry(savedRow, rank, entry.playerId) : null,
+      }, 200, { noStore: true });
+    }
+
+    if (url.pathname === '/rename' && request.method === 'POST') {
+      const parsed = await this.readJsonBody(request);
+      if (!parsed.ok) {
+        return jsonResponse({ error: parsed.error }, 400, { noStore: true });
+      }
+      const playerId = normalizePlayerId(parsed.body?.playerId);
+      if (!playerId) {
+        return jsonResponse({ error: 'Invalid player id.' }, 400, { noStore: true });
+      }
+      const rateKey = clientIp || playerId;
+      if (!this.checkRateLimit(rateKey)) {
+        return jsonResponse({ error: 'Too many requests. Please wait a minute.' }, 429, { noStore: true });
+      }
+      const name = sanitizePlayerName(parsed.body?.name, 'Player');
+      this.sql.exec('UPDATE scores SET name = ? WHERE player_id = ?', name, playerId);
+      return jsonResponse({ ok: true, name }, 200, { noStore: true });
+    }
+
+    return jsonResponse({ error: 'Not found.' }, 404, { noStore: true });
   }
 }

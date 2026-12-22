@@ -11,6 +11,7 @@ Runs identically in the browser, as an installable PWA, as an Android APK (Capac
 | Platform | How |
 |---|---|
 | **PC / browser** | Play live at https://lihis123.github.io/ballllllls/ — or `npm run serve` → http://127.0.0.1:8765. Install as PWA from the browser. |
+| **Global Highscores** | Click **HIGHSCORES** on the main menu to view shared global leaderboards (Endless, Daily Endless, Score Rush, Gauntlet, Target Hunt, Campaign Total, and Forge Duel), stored in the Cloudflare Worker's SQLite Durable Object (`Leaderboard`). |
 | **Multiplayer Race (1–4P)** | Click **MULTIPLAYER RACE** on the main menu to create or join a 4-letter room code. Share the invite link (`?room=CODE`), pick X levels (3–100) and a level set (Campaign Sequential, Escalating Mix, or Random Shuffle), and race to finish all X levels first. Everyone plays the exact same levels and sees every player's live level progress. |
 | **Android** | A ready-to-build Capacitor project lives in `android/`. `npm run cap:sync` then open in Android Studio, or build the debug APK: `cd android && gradlew assembleDebug` → `app/build/outputs/apk/debug/app-debug.apk` (verified: builds a 3.8 MB installable debug APK). For Play Store, create a release keystore and sign a release build there. |
 | **iOS** | On a Mac: `npm install`, `npm run cap:sync`, `npx cap add ios`, then `npm run cap:open ios` in Xcode. (Capacitor requires macOS for the iOS platform.) |

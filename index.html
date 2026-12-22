@@ -79,7 +79,10 @@
       <p class="menu-desc">Every level is a single burst of bouncing balls. If any block survives, you fail. 100 block types — bombs, splitters, portals, gates, mirrors, bosses.</p>
       <button id="btn-play" class="big-btn primary">▶ PLAY</button>
       <button id="btn-multiplayer" class="big-btn race-cta">🏁 MULTIPLAYER <span class="cta-sub">1–4P · 6 MODES</span></button>
-      <button id="btn-modes" class="big-btn">★ GAME MODES</button>
+      <div class="menu-row">
+        <button id="btn-modes" class="big-btn">★ GAME MODES</button>
+        <button id="btn-leaderboard" class="big-btn">🏆 HIGHSCORES</button>
+      </div>
       <div class="menu-row">
         <button id="btn-levels" class="big-btn">LEVELS</button>
         <button id="btn-endless" class="big-btn">ENDLESS</button>
@@ -205,8 +208,10 @@
       <div id="result-stars" class="stars"></div>
       <p id="result-text" class="menu-desc"></p>
       <div id="result-score" class="result-score"></div>
+      <div id="result-lb-status" class="result-lb-status hidden"></div>
       <button id="btn-next" class="big-btn primary">NEXT LEVEL ›</button>
       <button id="btn-result-retry" class="big-btn">TRY AGAIN</button>
+      <button id="btn-result-lb" class="big-btn small hidden">🏆 LEADERBOARD</button>
       <button id="btn-result-menu" class="big-btn">MENU</button>
     </div>
   </section>
@@ -373,6 +378,45 @@
         <button id="btn-race-rematch" type="button" class="big-btn primary">BACK TO LOBBY</button>
         <button id="btn-race-finish-leave" type="button" class="big-btn">LEAVE ROOM</button>
       </div>
+    </div>
+  </dialog>
+
+  <!-- GLOBAL LEADERBOARD -->
+  <dialog id="dialog-leaderboard" class="race-dialog lb-dialog" aria-labelledby="lb-dialog-heading">
+    <div class="race-dialog-inner">
+      <div class="race-head">
+        <div>
+          <p class="race-eyebrow">GLOBAL ONLINE LEADERBOARD</p>
+          <h1 id="lb-dialog-heading">Highscores</h1>
+        </div>
+        <button id="btn-lb-close" type="button" class="icon-btn close-btn" aria-label="Close leaderboard">✕</button>
+      </div>
+
+      <div class="lb-name-row">
+        <label for="lb-name" class="visually-hidden">Player Name</label>
+        <input id="lb-name" type="text" maxlength="16" placeholder="Player" autocomplete="nickname">
+        <button id="btn-lb-save-name" type="button" class="big-btn small">SAVE NAME</button>
+      </div>
+      <p id="lb-name-status" class="lb-name-status" role="status" hidden></p>
+
+      <div id="lb-tabs" class="lb-tabs" role="tablist" aria-label="Leaderboard mode">
+        <button type="button" role="tab" class="lb-tab" data-board="endless" aria-selected="true">Endless</button>
+        <button type="button" role="tab" class="lb-tab" data-board="daily" aria-selected="false">Daily</button>
+        <button type="button" role="tab" class="lb-tab" data-board="score-rush" aria-selected="false">Score Rush</button>
+        <button type="button" role="tab" class="lb-tab" data-board="gauntlet" aria-selected="false">Gauntlet</button>
+        <button type="button" role="tab" class="lb-tab" data-board="target-hunt" aria-selected="false">Target Hunt</button>
+        <button type="button" role="tab" class="lb-tab" data-board="campaign" aria-selected="false">Campaign</button>
+        <button type="button" role="tab" class="lb-tab" data-board="forge-duel" aria-selected="false">Forge Duel</button>
+      </div>
+
+      <div class="lb-meta-row">
+        <p id="lb-board-desc" class="lb-board-desc"></p>
+        <button id="btn-lb-refresh" type="button" class="big-btn small">↻ REFRESH</button>
+      </div>
+
+      <div id="lb-me-banner" class="lb-me-banner" hidden></div>
+      <p id="lb-status" class="lb-status" role="status"></p>
+      <ol id="lb-list" class="lb-list" role="list"></ol>
     </div>
   </dialog>
 
