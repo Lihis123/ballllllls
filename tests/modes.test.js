@@ -225,28 +225,42 @@ test('roomLogic score-rush: failed boards still advance, room ends when all play
   assert.equal(room.race.winnerId, ps[0].id);
 });
 
-test('roomLogic gauntlet: failures cost lives, elimination ends the run, last alive wins', () => {
+test('roomLogic gauntlet: failures cost lives, furthest progress wins once everyone is out', () => {
   const { room, ps, started } = setupRoom('gauntlet', { players: 2, levelCount: 3, patch: { budgetPct: 50, loadoutPreset: 'heavy' } });
   assert.equal(started.ok, true);
   assert.equal(room.config.budgetPct, 50);
   assert.equal(room.config.loadoutPreset, 'heavy');
   assert.equal(ps[0].lives, 3);
 
+  // P1 clears board 1, then loses all hearts on board 2.
+  recordAttemptResult(room, ps[0].id, { stageIndex: 0, outcome: 'cleared', score: 500 }, 1500);
+  assert.equal(ps[0].completedLevels, 1);
   for (let i = 0; i < 2; i++) {
-    const r = recordAttemptResult(room, ps[0].id, { stageIndex: 0, outcome: 'failed', score: 50 }, 2000 + i * 100);
+    const r = recordAttemptResult(room, ps[0].id, { stageIndex: 1, outcome: 'failed', score: 50 }, 2000 + i * 100);
     assert.equal(r.advanced, false);
-    assert.equal(ps[0].completedLevels, 0);
+    assert.equal(ps[0].completedLevels, 1, 'failed bursts do not advance');
   }
   assert.equal(ps[0].lives, 1);
-  const third = recordAttemptResult(room, ps[0].id, { stageIndex: 0, outcome: 'failed', score: 50 }, 3000);
+  const third = recordAttemptResult(room, ps[0].id, { stageIndex: 1, outcome: 'failed', score: 50 }, 3000);
   assert.equal(third.eliminated, true);
   assert.equal(ps[0].lives, 0);
-  assert.equal(room.status, 'FINISHED');
-  assert.equal(room.race.winnerId, ps[1].id);
 
-  const pub = toPublicRoom(room, 4000);
+  // P2 still has all lives: the run must NOT end, and P2 does not win by default.
+  assert.equal(room.status, 'RACING');
+  assert.equal(room.race.winnerId, null);
+  assert.equal(ps[1].lives, 3);
+
+  // P2 goes out on board 1 (no clears): furthest progress (P1) wins.
+  for (let i = 0; i < 3; i++) {
+    recordAttemptResult(room, ps[1].id, { stageIndex: 0, outcome: 'failed', score: 0 }, 4000 + i * 100);
+  }
+  assert.equal(ps[1].eliminated, true);
+  assert.equal(room.status, 'FINISHED');
+  assert.equal(room.race.winnerId, ps[0].id);
+
+  const pub = toPublicRoom(room, 5000);
   assert.equal(pub.players[0].eliminated, true);
-  assert.equal(pub.players[1].lives, 3);
+  assert.equal(pub.players[1].lives, 0);
 });
 
 test('roomLogic gauntlet solo: clears advance and failed bursts do not', () => {
@@ -258,6 +272,13 @@ test('roomLogic gauntlet solo: clears advance and failed bursts do not', () => {
   assert.equal(win.advanced, true);
   assert.equal(ps[0].attempts, 3);
   assert.equal(ps[0].stageAttempts, 0);
+  // Solo: losing the last hearts ends the run.
+  recordAttemptResult(room, ps[0].id, { stageIndex: 1, outcome: 'failed', score: 0 }, 4000);
+  assert.equal(room.status, 'RACING');
+  recordAttemptResult(room, ps[0].id, { stageIndex: 1, outcome: 'failed', score: 0 }, 5000);
+  assert.equal(ps[0].eliminated, true);
+  assert.equal(room.status, 'FINISHED');
+  assert.equal(room.race.winnerId, ps[0].id);
 });
 
 test('roomLogic target-hunt: stages come from the target pool, fails retry, first finisher wins', () => {
@@ -293,8 +314,12 @@ test('roomLogic endless-duel: clears deepen, a fail eliminates, stages are unbou
 
   const boom = recordAttemptResult(room, ps[0].id, { stageIndex: 2, outcome: 'failed', score: 0 }, 4000);
   assert.equal(boom.eliminated, true);
+  // P2 is still alive at shallower depth: no winner yet — furthest wins at the end.
+  assert.equal(room.status, 'RACING');
+  assert.equal(room.race.winnerId, null);
+  recordAttemptResult(room, ps[1].id, { stageIndex: 0, outcome: 'failed', score: 0 }, 5000);
   assert.equal(room.status, 'FINISHED');
-  assert.equal(room.race.winnerId, ps[1].id, 'last alive wins');
+  assert.equal(room.race.winnerId, ps[0].id, 'deepest run wins');
 });
 
 test('roomLogic forge-duel: forging phase, hidden boards, defense points, breaker bonus', () => {

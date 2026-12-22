@@ -2002,7 +2002,7 @@ function renderRaceLobby(room) {
   const summaryByMode = {
     race: `First to clear ${n} level${n === 1 ? '' : 's'} wins · ${modeLabel} · Same levels for all (${room.players.length}/${room.maxPlayers}).`,
     'score-rush': `${n} board${n === 1 ? '' : 's'}, one burst each — highest total score wins · ${modeLabel} · Partial destruction counts.`,
-    gauntlet: `${GAUNTLET_LIVES} lives over ${n} boards · ${room.config.budgetPct ?? 75}% burst budget · ${room.config.lockLoadout ? `${room.config.loadoutPreset || 'standard'} loadout locked` : 'free loadout choice'} · Last player standing wins.`,
+    gauntlet: `${GAUNTLET_LIVES} lives over ${n} boards · ${room.config.budgetPct ?? 75}% burst budget · ${room.config.lockLoadout ? `${room.config.loadoutPreset || 'standard'} loadout locked` : 'free loadout choice'} · Furthest progress wins once everyone is out.`,
     'target-hunt': `Destroy the marked target on ${n} board${n === 1 ? '' : 's'} — first to clear them all wins. Everything else is optional.`,
     'endless-duel': 'Shared-seed descent — same board at every depth for everyone. One failed burst eliminates you; deepest wins.',
     'forge-duel': 'Everyone forges a board (prove it beatable first), then breaks every rival\'s board within 3 bursts each. Highest Forge score wins.',
@@ -2103,7 +2103,7 @@ function renderRaceFinish(room) {
   const subByMode = {
     race: `First to clear ${total} level${total === 1 ? '' : 's'} · Winning time ${winTime}`,
     'score-rush': `Highest score over ${total} boards · Winning score ${(winner?.score || 0).toLocaleString()} pts`,
-    gauntlet: `Last player standing · Winner cleared ${winner?.completedLevels || 0}/${total} boards`,
+    gauntlet: `Furthest progress wins · Winner cleared ${winner?.completedLevels || 0}/${total} boards`,
     'target-hunt': `First to destroy every target · Winning time ${winTime}`,
     'endless-duel': `Deepest run: Depth ${winner?.completedLevels || 0} · Winning score ${(winner?.score || 0).toLocaleString()} pts`,
     'forge-duel': `Highest Forge score after breaking rival boards · ${(winner?.score || 0).toLocaleString()} pts`,

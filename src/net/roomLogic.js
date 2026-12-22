@@ -386,12 +386,17 @@ function maybeFinishRoom(room, now) {
     if (!connected.every((p) => p.completedLevels >= total)) return false;
     return finishRoom(room, now, winnerByStandings());
   }
-  // gauntlet / endless-duel: ends when at most one connected player is alive
-  // and at least one elimination has happened.
-  const alive = connected.filter((p) => !p.eliminated);
-  const anyEliminated = room.players.some((p) => p.eliminated);
-  if (!anyEliminated || alive.length > 1) return false;
-  if (alive.length === 1 && room.players.length > 1) return finishRoom(room, now, alive[0].id);
+  // gauntlet / endless-duel: furthest progress wins. Eliminated players can
+  // still win on depth, so the run only ends when every connected player is
+  // out — or (gauntlet only) someone clears the whole ladder.
+  const anyConnected = connected.length > 0;
+  if (gm === 'gauntlet') {
+    const total = room.race.levelIds.length;
+    if (total > 0 && room.players.some((p) => p.completedLevels >= total)) {
+      return finishRoom(room, now, winnerByStandings());
+    }
+  }
+  if (!anyConnected || !connected.every((p) => p.eliminated)) return false;
   return finishRoom(room, now, winnerByStandings());
 }
 
