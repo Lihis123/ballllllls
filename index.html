@@ -42,6 +42,7 @@
   <main id="stage">
     <canvas id="game" aria-label="Game field. Drag to aim, then press LAUNCH."></canvas>
     <div id="aim-banner" class="hidden">DRAG TO AIM — ONE BURST ONLY!</div>
+    <div id="spectate-banner" class="hidden"><span id="spectate-label">SPECTATING</span><button id="btn-spectate-exit" type="button">✕ EXIT</button></div>
   </main>
 
   <!-- Burst loadout (ball mix picker, aim phase only) -->
@@ -211,6 +212,7 @@
       <div id="result-lb-status" class="result-lb-status hidden"></div>
       <button id="btn-next" class="big-btn primary">NEXT LEVEL ›</button>
       <button id="btn-result-retry" class="big-btn">TRY AGAIN</button>
+      <button id="btn-result-spectate" class="big-btn primary hidden">👁 SPECTATE LIVE</button>
       <button id="btn-result-lb" class="big-btn small hidden">🏆 LEADERBOARD</button>
       <button id="btn-result-menu" class="big-btn">MENU</button>
     </div>

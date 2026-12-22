@@ -27,6 +27,70 @@ import {
   targetLevelIds,
   validateForgeBoard,
 } from '../modes.js';
+import { BALL_TYPES } from '../balls.js';
+
+const BALL_TYPE_IDS = new Set(BALL_TYPES.map((t) => t.id));
+const SPECTATE_SPEEDS = new Set([1, 2, 4]);
+const clampAngle = (v) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(-60, Math.min(60, n)) : 0;
+};
+const normalizeSpectateSpeed = (v) => {
+  const n = Number(v);
+  return Number.isFinite(n) && SPECTATE_SPEEDS.has(n) ? n : 1;
+};
+
+// Validate/normalize a spectator relay message from a player. Returns a
+// whitelisted copy or null. Streamers send: attempt-start (board identity +
+// loadout queue), aim updates, launch, and speed changes. Spectators rebuild
+// the exact board with the deterministic engine and re-simulate it locally.
+export function sanitizeSpectateMessage(room, sender, data) {
+  if (!room || room.status !== 'RACING' || !room.race || !sender || sender.eliminated) return null;
+  if (!data || typeof data !== 'object') return null;
+  const gm = room.race.gameMode || 'race';
+  if (data.kind === 'speed') {
+    const n = Number(data.speed);
+    if (!Number.isFinite(n) || !SPECTATE_SPEEDS.has(n)) return null;
+    return { kind: 'speed', speed: n };
+  }
+  if (data.kind === 'aim') {
+    if (!Number.isFinite(Number(data.angle))) return null;
+    return { kind: 'aim', angle: clampAngle(data.angle) };
+  }
+  if (data.kind === 'launch') {
+    if (!Number.isFinite(Number(data.angle))) return null;
+    return { kind: 'launch', angle: clampAngle(data.angle), speed: normalizeSpectateSpeed(data.speed) };
+  }
+  if (data.kind !== 'attempt') return null;
+  if (data.gameMode !== gm) return null;
+  const queue = Array.isArray(data.loadoutQueue)
+    ? data.loadoutQueue.filter((id) => BALL_TYPE_IDS.has(id)).slice(0, 400)
+    : [];
+  if (!queue.length) return null;
+  const base = {
+    kind: 'attempt',
+    gameMode: gm,
+    loadoutQueue: queue,
+    aimAngle: clampAngle(data.aimAngle),
+    speed: normalizeSpectateSpeed(data.speed),
+  };
+  if (gm === 'endless-duel') {
+    const seed = Math.floor(Number(data.endlessSeed));
+    if (!Number.isFinite(seed) || seed <= 0) return null;
+    const depth = Math.floor(Number(data.depth));
+    return { ...base, endlessSeed: seed >>> 0 || 1, depth: Number.isFinite(depth) && depth > 0 ? Math.min(100000, depth) : 1 };
+  }
+  if (gm === 'forge-duel') {
+    const verdict = validateForgeBoard(data.forgeRows);
+    if (!verdict.ok) return null;
+    const rawStage = Math.floor(Number(data.stageIndex));
+    const stageIndex = Number.isFinite(rawStage) && rawStage >= 0 ? Math.min(100, rawStage) : 0;
+    return { ...base, forgeRows: verdict.rows, forgeBurst: verdict.burst, stageIndex };
+  }
+  const levelId = Math.floor(Number(data.levelId));
+  if (!Number.isFinite(levelId) || levelId < 1 || levelId > TOTAL_CAMPAIGN_LEVELS) return null;
+  return { ...base, levelId };
+}
 
 export const ROOM_STALE_MS = 6 * 60 * 60 * 1000;
 

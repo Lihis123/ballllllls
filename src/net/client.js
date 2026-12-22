@@ -215,6 +215,9 @@ export class RaceClient {
         }
         this.callbacks.onPingUpdate?.(this.rttMs);
         break;
+      case 'spectate':
+        this.callbacks.onSpectate?.(msg.fromPlayerId, msg.fromName, msg.data);
+        break;
       case 'error':
         this.callbacks.onError?.(msg.message || 'Server error.');
         break;
@@ -264,6 +267,10 @@ export class RaceClient {
 
   submitForgeBoard(rows) {
     this.send({ type: 'submit_forge_board', rows });
+  }
+
+  sendSpectate(data) {
+    this.send({ type: 'spectate', data });
   }
 
   returnToLobby() {

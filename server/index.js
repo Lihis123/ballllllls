@@ -20,6 +20,7 @@ import {
   joinRoomPlayer,
   recordAttemptResult,
   returnToLobby,
+  sanitizeSpectateMessage,
   stageCountForRoom,
   startRace,
   submitForgeBoard,
@@ -178,6 +179,57 @@ export class RaceRoom extends DurableObject {
     }
   }
 
+  clearSpectateCache() {
+    this._spectateState?.clear();
+    this._spectateLastByPlayer?.clear();
+  }
+
+  replaySpectateCacheToSocket(ws, excludePlayerId, room) {
+    if (!this._spectateState || !room) return;
+    const now = Date.now();
+    for (const [pid, entry] of this._spectateState) {
+      if (pid === excludePlayerId || !entry?.attempt) continue;
+      const p = room.players.find((x) => x.id === pid);
+      if (!p || !p.connected || p.eliminated) continue;
+      this.sendToSocket(ws, {
+        type: 'spectate',
+        fromPlayerId: pid,
+        fromName: p.name || '',
+        data: entry.attempt,
+      });
+      if (entry.launched) {
+        this.sendToSocket(ws, {
+          type: 'spectate',
+          fromPlayerId: pid,
+          fromName: p.name || '',
+          data: {
+            kind: 'launch',
+            angle: entry.launchAngle,
+            speed: entry.speed || 1,
+            elapsedMs: Math.max(0, now - entry.launchAt),
+          },
+        });
+      } else {
+        if (entry.aimAngle !== entry.attempt.aimAngle) {
+          this.sendToSocket(ws, {
+            type: 'spectate',
+            fromPlayerId: pid,
+            fromName: p.name || '',
+            data: { kind: 'aim', angle: entry.aimAngle },
+          });
+        }
+        if (entry.speed && entry.speed !== entry.attempt.speed) {
+          this.sendToSocket(ws, {
+            type: 'spectate',
+            fromPlayerId: pid,
+            fromName: p.name || '',
+            data: { kind: 'speed', speed: entry.speed },
+          });
+        }
+      }
+    }
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
 
@@ -244,6 +296,9 @@ export class RaceRoom extends DurableObject {
         roomCode: room.roomCode,
       });
       this.broadcast({ type: 'room_state', room: toPublicRoom(room) });
+      if (room.status === 'RACING') {
+        this.replaySpectateCacheToSocket(ws, res.player.id, room);
+      }
       return;
     }
 
@@ -270,6 +325,7 @@ export class RaceRoom extends DurableObject {
         this.sendToSocket(ws, { type: 'error', message: res.error });
         return;
       }
+      this.clearSpectateCache();
       await this.saveRoom();
       this.broadcast({
         type: 'room_state',
@@ -291,6 +347,13 @@ export class RaceRoom extends DurableObject {
         this.sendToSocket(ws, { type: 'error', message: res.error });
         return;
       }
+      const totalLevels = stageCountForRoom(room);
+      if (res.eliminated) {
+        this._spectateState?.delete(att.playerId);
+      }
+      if (res.finishedRace) {
+        this.clearSpectateCache();
+      }
       await this.saveRoom();
       this.broadcast({
         type: 'room_state',
@@ -304,9 +367,12 @@ export class RaceRoom extends DurableObject {
           eliminated: res.eliminated,
           lives: res.player.lives,
           completedLevels: res.player.completedLevels,
-          totalLevels: stageCountForRoom(room),
+          totalLevels,
         },
       });
+      if (!res.finishedRace && (res.eliminated || (totalLevels > 0 && res.player.completedLevels >= totalLevels))) {
+        this.replaySpectateCacheToSocket(ws, att.playerId, room);
+      }
       return;
     }
 
@@ -315,6 +381,9 @@ export class RaceRoom extends DurableObject {
       if (!res.ok) {
         this.sendToSocket(ws, { type: 'error', message: res.error });
         return;
+      }
+      if (res.started) {
+        this.clearSpectateCache();
       }
       await this.saveRoom();
       this.broadcast({
@@ -325,18 +394,72 @@ export class RaceRoom extends DurableObject {
       return;
     }
 
+    if (parsed.type === 'spectate') {
+      const sender = room.players.find((p) => p.id === att.playerId);
+      const clean = sanitizeSpectateMessage(room, sender, parsed.data);
+      if (!clean) return;
+      // Throttle aim spam per sender; attempt/launch/speed always pass.
+      this._spectateLastByPlayer = this._spectateLastByPlayer || new Map();
+      this._spectateState = this._spectateState || new Map();
+      const now = Date.now();
+      if (clean.kind === 'aim' && now - (this._spectateLastByPlayer.get(att.playerId) || 0) < 50) return;
+      this._spectateLastByPlayer.set(att.playerId, now);
+      if (clean.kind === 'attempt') {
+        this._spectateState.set(att.playerId, {
+          attempt: clean,
+          aimAngle: clean.aimAngle,
+          launched: false,
+          launchAngle: clean.aimAngle,
+          launchAt: 0,
+          speed: clean.speed || 1,
+        });
+      } else if (clean.kind === 'aim') {
+        const entry = this._spectateState.get(att.playerId);
+        if (entry) entry.aimAngle = clean.angle;
+      } else if (clean.kind === 'launch') {
+        const entry = this._spectateState.get(att.playerId);
+        if (entry) {
+          entry.launched = true;
+          entry.launchAngle = clean.angle;
+          entry.aimAngle = clean.angle;
+          entry.launchAt = now;
+          entry.speed = clean.speed || entry.speed || 1;
+        }
+      } else if (clean.kind === 'speed') {
+        const entry = this._spectateState.get(att.playerId);
+        if (entry) entry.speed = clean.speed;
+      }
+      const msg = JSON.stringify({
+        type: 'spectate',
+        fromPlayerId: att.playerId,
+        fromName: sender?.name || '',
+        data: clean,
+      });
+      for (const socket of this.ctx.getWebSockets()) {
+        if (socket === ws) continue;
+        try {
+          const a = socket.deserializeAttachment();
+          if (!a?.playerId || a.playerId === att.playerId) continue;
+          socket.send(msg);
+        } catch {}
+      }
+      return;
+    }
+
     if (parsed.type === 'return_to_lobby') {
       const res = returnToLobby(room, att.playerId);
       if (!res.ok) {
         this.sendToSocket(ws, { type: 'error', message: res.error });
         return;
       }
+      this.clearSpectateCache();
       await this.saveRoom();
       this.broadcast({ type: 'room_state', room: toPublicRoom(room) });
       return;
     }
 
     if (parsed.type === 'leave') {
+      this._spectateState?.delete(att.playerId);
       handlePlayerDisconnect(room, att.playerId, { explicitLeave: true });
       ws.serializeAttachment(null);
       await this.saveRoom();

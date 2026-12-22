@@ -296,6 +296,13 @@ let racePulseIds = new Map(); // playerId -> expireMs
 let lastLiveMsg = '';
 // New game modes (solo sessions + client mirrors of multiplayer mode state).
 let soloSession = null, modeNextAction = null, mpModeState = null;
+// Spectating: after elimination, watch another player's live board. Streamers
+// broadcast attempt/aim/launch; spectators re-simulate deterministically.
+let spectating = false, spectateTargetId = null, spectateTargetName = '', savedView = null;
+let spectateInternalAim = false, spectateDoneTold = false;
+let spectateTargetSpeed = 1, simAccum = 0;
+const spectateContexts = new Map(); // playerId -> {attempt, aimAngle, launched, launchAngle, launchAt, speed, name}
+let lastSpectateAimSentAt = 0;
 let provingForge = false;
 let forgeRows = emptyForgeRows(), forgeSelected = 1, forgeProven = false, forgeProveAttempts = 0;
 let forgeObjectiveIdx = 0, forgeWaiting = false, forgeIsMultiplayer = false, forgeFlash = '';
@@ -328,6 +335,245 @@ function lockedAllocationFor(level) {
     : (soloSession?.loadoutPreset || 'standard');
   return presetAllocation(preset, level.burst);
 }
+function isLocalPlayerSpectatorEligible() {
+  if (mode !== 'race' || raceRoom?.status !== 'RACING' || !raceRoom?.race) return false;
+  const me = raceRoom.players.find(p => p.id === raceClient.playerId);
+  const gm = activeGameMode();
+  const total = raceStageTotal();
+  if (me?.eliminated) return true;
+  if (total > 0 && (me?.completedLevels || 0) >= total) return true;
+  if (gm === 'gauntlet' && (mpModeState?.lives ?? GAUNTLET_LIVES) <= 0) return true;
+  if (gm === 'endless-duel' && resultShown && sim?.result === 'lose') return true;
+  return false;
+}
+function isWatchablePlayer(p) {
+  if (!isLocalPlayerSpectatorEligible()) return false;
+  if (!p || p.id === raceClient.playerId || !p.connected || p.eliminated) return false;
+  if (p.finishRank !== null && p.finishRank !== undefined) return false;
+  const total = raceStageTotal();
+  if (total > 0 && (p.completedLevels || 0) >= total) return false;
+  return true;
+}
+function getWatchablePlayers() {
+  return sortModeStandings(raceRoom?.players || [], activeGameMode()).filter(isWatchablePlayer);
+}
+function streamSpectateAttempt(level) {
+  if (spectating || mode !== 'race' || !raceRoom?.race || raceRoom.status !== 'RACING' || !level || !sim) return;
+  const gm = activeGameMode();
+  const data = {
+    kind: 'attempt',
+    gameMode: gm,
+    loadoutQueue: [...sim.spawnQueue],
+    aimAngle,
+    speed: SPEEDS[settings.speedIdx],
+  };
+  if (gm === 'endless-duel') { data.endlessSeed = level._seed; data.depth = raceStageIndex + 1; }
+  else if (gm === 'forge-duel') { data.forgeRows = level.rows.map(r => [...r]); data.stageIndex = raceStageIndex; }
+  else data.levelId = level.id;
+  lastSpectateAimSentAt = 0;
+  raceClient.sendSpectate(data);
+}
+function streamSpectateAim(angle) {
+  if (spectating || mode !== 'race' || !raceRoom?.race || raceRoom.status !== 'RACING') return;
+  const now = performance.now();
+  if (now - lastSpectateAimSentAt < 80) return;
+  lastSpectateAimSentAt = now;
+  raceClient.sendSpectate({ kind: 'aim', angle });
+}
+function streamSpectateLaunch(angle) {
+  if (spectating || mode !== 'race' || !raceRoom?.race || raceRoom.status !== 'RACING') return;
+  raceClient.sendSpectate({ kind: 'launch', angle, speed: SPEEDS[settings.speedIdx] });
+}
+function streamSpectateSpeed(speed) {
+  if (spectating || mode !== 'race' || !raceRoom?.race || raceRoom.status !== 'RACING') return;
+  raceClient.sendSpectate({ kind: 'speed', speed });
+}
+
+function levelFromSpectateAttempt(attempt) {
+  const gm = attempt.gameMode;
+  if (gm === 'endless-duel' && attempt.endlessSeed != null) {
+    const lvl = generateEndless(attempt.endlessSeed);
+    lvl._endless = true; lvl._seed = attempt.endlessSeed;
+    lvl.name = `Endless Duel · Depth ${attempt.depth || '?'}`;
+    return lvl;
+  }
+  if (gm === 'forge-duel' && attempt.forgeRows) {
+    return forgeRowsToLevel(attempt.forgeRows, {
+      id: 9100 + (Number(attempt.stageIndex) || 0),
+      name: `Forge — ${spectateTargetName || 'Rival'}`,
+      burst: attempt.forgeBurst,
+    });
+  }
+  const base = levelById(attempt.levelId) || LEVELS[0];
+  if (gm === 'target-hunt') return targetLevelFor(base);
+  if (gm === 'gauntlet') return gauntletLevelFor(base, raceRoom?.config?.budgetPct);
+  return base;
+}
+
+function applySpectateAim(angle) {
+  spectateInternalAim = true;
+  setAim(angle);
+  spectateInternalAim = false;
+}
+
+function buildSpectatorSim(ctx) {
+  const attempt = ctx.attempt;
+  const level = levelFromSpectateAttempt(attempt);
+  if (!level) return false;
+  currentLevel = level;
+  sim = createSimulation(level, { seed: 1, loadout: attempt.loadoutQueue });
+  simAccum = 0;
+  spectateTargetSpeed = ctx.speed || 1;
+  aimAngle = ctx.launched ? (ctx.launchAngle || 0) : (ctx.aimAngle || 0);
+  particles = []; rings = []; floaters = []; zapLines = []; flashes = []; shake = 0;
+  levelStartAt = performance.now();
+  spectateDoneTold = false;
+  if (ctx.launched) {
+    launch(sim, ctx.launchAngle ?? 0);
+    // Fast-forward deterministically to "now" (fixed steps, capped).
+    const elapsed = Math.max(0, (performance.now() - (ctx.launchAt || performance.now())) / 1000);
+    let steps = Math.min(4800, Math.floor(elapsed * 60 * spectateTargetSpeed));
+    while (steps-- > 0 && sim.phase !== 'done') stepSimulation(sim, 1 / 60);
+    sim.events.length = 0; // skip the fx backlog from fast-forwarding
+  }
+  applySpectateAim(aimAngle);
+  refreshLoadoutUI();
+  $('hud-name').textContent = `👁 ${spectateTargetName || 'Player'} — ${level.name}`;
+  $('hud-sub').textContent = `${level.sub || ''} · Live spectator view`;
+  $('hud-blocks-label').textContent = level.targetGids ? 'TARGETS' : 'BLOCKS';
+  updateSpectateBanner();
+  return true;
+}
+
+function updateSpectateBanner() {
+  const banner = $('spectate-banner');
+  if (!spectating) { banner.classList.add('hidden'); return; }
+  banner.classList.remove('hidden');
+  const target = raceRoom?.players?.find(p => p.id === spectateTargetId);
+  const targetOut = !target || !target.connected || target.eliminated;
+  const state = targetOut && sim?.phase === 'done'
+    ? `${spectateTargetName} is out — click another player`
+    : sim?.phase === 'done'
+      ? `${spectateTargetName}: ${sim.result === 'win' ? 'clear!' : 'burst spent'} — waiting for next board…`
+      : sim?.phase === 'firing'
+        ? `${spectateTargetName}: firing…`
+        : `${spectateTargetName}: aiming…`;
+  $('spectate-label').textContent = `👁 SPECTATING · ${state}`;
+}
+
+function enterSpectate(playerId, name = '') {
+  const ctx = spectateContexts.get(playerId);
+  if (!ctx?.attempt) {
+    const msg = 'Waiting for live board…';
+    if ($('screen-result').classList.contains('hidden')) {
+      floatFx(FIELD_W / 2, 220, msg, '#ffd23f', 18);
+    } else {
+      $('result-text').textContent = msg;
+    }
+    return;
+  }
+  if (!spectating) {
+    savedView = { sim, currentLevel, aimAngle, mode, resultShown };
+  }
+  spectating = true;
+  spectateTargetId = playerId;
+  spectateTargetName = name || ctx.name || 'Player';
+  ctx.name = spectateTargetName;
+  if (!buildSpectatorSim(ctx)) return;
+  screen = 'game';
+  paused = false;
+  resultTimer = -1;
+  hideScreens();
+  showGameUI(true);
+  updateRaceBar();
+}
+
+function exitSpectate() {
+  if (!spectating) return;
+  spectating = false;
+  spectateTargetId = null;
+  spectateTargetName = '';
+  spectateTargetSpeed = 1;
+  simAccum = 0;
+  $('spectate-banner').classList.add('hidden');
+  if (savedView) {
+    sim = savedView.sim;
+    currentLevel = savedView.currentLevel;
+    mode = savedView.mode;
+    aimAngle = savedView.aimAngle;
+    resultShown = Boolean(savedView.resultShown);
+  }
+  savedView = null;
+  spectateInternalAim = true;
+  syncAimUI();
+  spectateInternalAim = false;
+  refreshLoadoutUI();
+  screen = 'game';
+  showGameUI(true);
+  if (sim?.phase === 'done' && resultShown) openScreen('screen-result');
+  else hideScreens();
+  if (currentLevel) {
+    $('hud-name').textContent = mode === 'race'
+      ? `${GAME_MODE_LABELS[activeGameMode()] || 'Race'} · Stage ${raceStageIndex + 1}/${raceStageTotal() || '?'} · Lv ${currentLevel.id} ${currentLevel.name}`
+      : `Level ${currentLevel.id} — ${currentLevel.name}`;
+    $('hud-sub').textContent = (currentLevel.sub || '') + modeHudSuffix();
+  }
+  updateRaceBar();
+}
+
+function handleSpectateMessage(fromPlayerId, fromName, data) {
+  if (!data || fromPlayerId === raceClient.playerId) return;
+  let ctx = spectateContexts.get(fromPlayerId);
+  if (!ctx) {
+    ctx = { attempt: null, aimAngle: 0, launched: false, launchAngle: 0, launchAt: 0, speed: 1, name: fromName };
+    spectateContexts.set(fromPlayerId, ctx);
+  }
+  if (fromName) ctx.name = fromName;
+  if (data.kind === 'attempt') {
+    ctx.attempt = data;
+    ctx.aimAngle = data.aimAngle || 0;
+    ctx.launched = false;
+    ctx.launchAngle = 0;
+    ctx.launchAt = 0;
+    ctx.speed = data.speed || 1;
+    if (spectating && spectateTargetId === fromPlayerId) {
+      spectateTargetName = fromName || spectateTargetName;
+      buildSpectatorSim(ctx);
+    }
+  } else if (data.kind === 'aim') {
+    ctx.aimAngle = data.angle;
+    if (spectating && spectateTargetId === fromPlayerId && sim?.phase === 'aim') applySpectateAim(data.angle);
+  } else if (data.kind === 'launch') {
+    const elapsedMs = Math.max(0, Number(data.elapsedMs) || 0);
+    ctx.launched = true;
+    ctx.launchAngle = data.angle;
+    ctx.aimAngle = data.angle;
+    ctx.speed = data.speed || ctx.speed || 1;
+    ctx.launchAt = performance.now() - elapsedMs;
+    if (spectating && spectateTargetId === fromPlayerId) {
+      if (sim?.phase === 'aim') {
+        spectateTargetSpeed = ctx.speed;
+        simAccum = 0;
+        applySpectateAim(data.angle);
+        launch(sim, data.angle);
+        if (elapsedMs > 0) {
+          let steps = Math.min(4800, Math.floor((elapsedMs / 1000) * 60 * spectateTargetSpeed));
+          while (steps-- > 0 && sim.phase !== 'done') stepSimulation(sim, 1 / 60);
+          sim.events.length = 0;
+        }
+        updateSpectateBanner();
+      } else if (ctx.attempt) {
+        buildSpectatorSim(ctx);
+      }
+    }
+  } else if (data.kind === 'speed') {
+    ctx.speed = data.speed || 1;
+    if (spectating && spectateTargetId === fromPlayerId) {
+      spectateTargetSpeed = ctx.speed;
+    }
+  }
+}
+
 function modeHudSuffix() {
   const gm = activeGameMode();
   if (gm === 'gauntlet') {
@@ -351,7 +597,7 @@ function modeHudSuffix() {
 let levelStartAt = 0;
 function resetSim(level, announce = false) {
   sim = createSimulation(level, { seed: 1, allocation: lockedAllocationFor(level) || uiAllocation });
-  aimAngle = 0; resultShown = false; resultTimer = -1; paused = false;
+  aimAngle = 0; resultShown = false; resultTimer = -1; paused = false; simAccum = 0;
   particles = []; rings = []; floaters = []; zapLines = []; flashes = []; shake = 0;
   levelStartAt = performance.now();
   if (announce) {
@@ -360,6 +606,7 @@ function resetSim(level, announce = false) {
   }
   syncAimUI();
   refreshLoadoutUI();
+  streamSpectateAttempt(level);
 }
 function startLevel(level, m = 'campaign') {
   currentLevel = level; mode = m;
@@ -392,10 +639,10 @@ function startLevel(level, m = 'campaign') {
 }
 function showGameUI(on) {
   $('hud').classList.toggle('hidden', !on);
-  $('controls').classList.toggle('hidden', !on);
-  $('loadout').classList.toggle('hidden', !on);
+  $('controls').classList.toggle('hidden', !on || spectating);
+  $('loadout').classList.toggle('hidden', !on || spectating);
   $('race-bar').classList.toggle('hidden', !(on && mode === 'race' && raceRoom));
-  if (!on) $('aim-banner').classList.add('hidden');
+  if (!on || spectating) $('aim-banner').classList.add('hidden');
   resize(); // stage size just changed — refit the field in the same frame
 }
 function hideScreens() {
@@ -409,10 +656,12 @@ function openScreen(id) {
 
 // ---------------- aiming / input ----------------
 function setAim(deg) {
+  if (spectating && !spectateInternalAim) return;
   aimAngle = clamp(deg, -MAX_AIM_DEG, MAX_AIM_DEG);
   if (sim && sim.phase === 'firing') return;
   $('aim-slider').value = aimAngle;
   $('aim-readout').textContent = `${Math.round(aimAngle)}°`;
+  if (!spectateInternalAim) streamSpectateAim(aimAngle);
 }
 function syncAimUI() { setAim(aimAngle); }
 
@@ -424,6 +673,7 @@ function effectiveAllocation() {
   return allocationCost(clean) > 0 ? clean : { standard: currentBudget() };
 }
 function applyAllocation(alloc) {
+  if (spectating) return;
   if (!currentLevel || (sim && sim.phase === 'firing')) return;
   if (lockedAllocationFor(currentLevel)) return; // Gauntlet locks the loadout
   uiAllocation = sanitizeAllocation(alloc);
@@ -444,7 +694,7 @@ function adjustBall(id, dir) {
 function refreshLoadoutUI() {
   if (!loadoutBuilt || !sim) return;
   const counts = sim.loadout.counts;
-  const locked = !!lockedAllocationFor(currentLevel);
+  const locked = spectating || !!lockedAllocationFor(currentLevel);
   const canSpend = allocationCost(effectiveAllocation());
   $('loadout-rows').innerHTML = BALL_TYPES.map(def => {
     const n = counts[def.id] || 0;
@@ -510,13 +760,17 @@ $('aim-left').addEventListener('click', () => setAim(aimAngle - 2));
 $('aim-right').addEventListener('click', () => setAim(aimAngle + 2));
 function launchSim() {
   AudioSys.ensure();
+  if (spectating) return;
   if (!sim || sim.phase !== 'aim' || paused) return;
+  simAccum = 0;
   launch(sim, aimAngle);
+  streamSpectateLaunch(aimAngle);
   $('aim-banner').classList.add('hidden');
   $('btn-launch').disabled = true;
 }
 $('btn-launch').addEventListener('click', launchSim);
 function retryCurrentLevel() {
+  if (spectating) return;
   if (!currentLevel) return;
   if (mode === 'race' && activeGameMode() === 'race' && sim && (sim.phase === 'firing' || sim.phase === 'done')) {
     raceStageAttempts += 1; // legacy race counting; new modes count at result time
@@ -542,6 +796,7 @@ window.addEventListener('keydown', e => {
   else if (e.code === 'ArrowRight') { e.preventDefault(); setAim(aimAngle + (e.shiftKey ? 5 : 1)); }
   else if (e.code === 'KeyR' && screen === 'game') retryCurrentLevel();
   else if (e.code === 'Escape') {
+    if (spectating) { exitSpectate(); return; }
     if (!$('screen-pause').classList.contains('hidden')) resumeGame();
     else if (screen === 'game') pauseGame();
     else openScreen(null);
@@ -603,8 +858,17 @@ $('btn-sound').addEventListener('click', () => {
   else SampleBank.stopMusic();
 });
 $('btn-speed').addEventListener('click', () => {
+  if (spectating) return;
   settings.speedIdx = (settings.speedIdx + 1) % SPEEDS.length; saveSettings(); refreshMenuProgress();
+  streamSpectateSpeed(SPEEDS[settings.speedIdx]);
   AudioSys.ensure(); AudioSys.tone(700, 0.07, 'square', 0.15);
+});
+$('btn-spectate-exit').addEventListener('click', exitSpectate);
+$('btn-result-spectate').addEventListener('click', () => {
+  const watchable = getWatchablePlayers();
+  if (!watchable.length) return;
+  AudioSys.ensure();
+  enterSpectate(watchable[0].id, watchable[0].name);
 });
 function pauseGame() {
   if (screen !== 'game' || !sim || sim.phase === 'done') return;
@@ -750,6 +1014,7 @@ function showModeResult(gm, win) {
 
   const btnNext = $('btn-next'), btnRetry = $('btn-result-retry');
   btnNext.classList.add('hidden'); btnRetry.classList.add('hidden');
+  $('btn-result-spectate').classList.add('hidden');
   $('btn-result-menu').textContent = isProving ? 'FORGE EDITOR' : isMP ? 'LEAVE ROOM' : 'MENU';
 
   const totalMP = raceStageTotal();
@@ -828,7 +1093,7 @@ function showModeResult(gm, win) {
       starsEl.innerHTML = '<span class="dim-star">✕</span>';
       $('result-text').textContent = livesNow > 0
         ? `${rem} block${rem === 1 ? '' : 's'} survived. That cost a heart — ♥ ${livesNow} left. Same board, try again.`
-        : `Out of hearts on board ${idx + 1}/${total}. ${isMP ? 'Spectating until the Gauntlet ends…' : 'The Gauntlet run is over — back to the modes menu!'}`;
+        : `Out of hearts on board ${idx + 1}/${total}. ${isMP ? 'Click any surviving player above or press Spectate to watch live.' : 'The Gauntlet run is over — back to the modes menu!'}`;
       if (livesNow > 0) {
         btnRetry.textContent = `TRY AGAIN (♥ ${livesNow})`;
         btnRetry.classList.remove('hidden');
@@ -874,7 +1139,7 @@ function showModeResult(gm, win) {
       title.textContent = 'BURST SPENT…';
       starsEl.innerHTML = '<span class="dim-star">✕</span>';
       $('result-text').textContent = isMP
-        ? `Eliminated at depth ${depthNow}. Spectating the survivors…`
+        ? `Eliminated at depth ${depthNow}. Click any surviving player above or press Spectate to watch live.`
         : `Endless Duel run over at depth ${depthNow}. Total score ${runningTotal.toLocaleString()} — the daily seed resets tomorrow.`;
       AudioSys.failSnd();
     }
@@ -906,13 +1171,16 @@ function showModeResult(gm, win) {
 
   $('result-score').textContent = `${stageScore.toLocaleString()} pts` + (sim.bestCombo > 1 ? ` · best combo ×${sim.bestCombo}` : '');
   openScreen('screen-result');
-  if (!btnNext.classList.contains('hidden')) btnNext.focus();
+  if (isMP) updateRaceBar();
+  if (!$('btn-result-spectate').classList.contains('hidden')) $('btn-result-spectate').focus();
+  else if (!btnNext.classList.contains('hidden')) btnNext.focus();
   else if (!btnRetry.classList.contains('hidden')) btnRetry.focus();
   refreshMenuProgress();
 }
 function showResult() {
   resultShown = true;
   resetResultLeaderboardUI();
+  $('btn-result-spectate').classList.add('hidden');
   const win = sim.result === 'win';
   const title = $('result-title'), starsEl = $('result-stars');
   title.classList.toggle('fail', !win);
@@ -1535,9 +1803,9 @@ function updateHUD() {
     comboEl.classList.remove('hidden');
     setText('combo', `COMBO ×${sim.combo}`);
   } else comboEl.classList.add('hidden');
-  $('aim-banner').classList.toggle('hidden', !(screen === 'game' && sim.phase === 'aim' && !paused));
-  if (sim.phase === 'aim') $('btn-launch').disabled = false;
-  $('loadout').classList.toggle('locked', sim.phase !== 'aim');
+  $('aim-banner').classList.toggle('hidden', spectating || !(screen === 'game' && sim.phase === 'aim' && !paused));
+  $('btn-launch').disabled = spectating || sim.phase !== 'aim';
+  $('loadout').classList.toggle('locked', spectating || sim.phase !== 'aim');
   $('loadout').classList.toggle('mode-locked', !!lockedAllocationFor(currentLevel));
   setText('loadout-budget', `${sim.burstCost} / ${sim.burstBudget} PTS · ${sim.pending} BALLS QUEUED`);
 }
@@ -1588,29 +1856,36 @@ function frame(nowMs) {
 
   if (sim && screen === 'game' && !paused && sim.phase !== 'done') {
     if (sim.phase === 'firing') {
-      let budget = dt * SPEEDS[settings.speedIdx];
       const h = 1 / 60;
-      let guard = 0;
-      while (budget > 0 && sim.phase !== 'done' && guard++ < 14) {
-        const stepDt = Math.min(h, budget);
-        stepSimulation(sim, stepDt);
-        budget -= stepDt;
+      const activeSpeed = spectating ? (spectateTargetSpeed || 1) : SPEEDS[settings.speedIdx];
+      simAccum = Math.min(simAccum + dt * activeSpeed, h * 14);
+      while (simAccum >= h && sim.phase !== 'done') {
+        stepSimulation(sim, h);
+        simAccum -= h;
       }
       // ball trails
       for (const b of sim.balls) {
         if (Math.random() < 0.7) particles.push({ x: b.x, y: b.y, vx: -b.vx * 0.05, vy: -b.vy * 0.05, life: 0.28, maxLife: 0.28, color: (BALL_MAP[b.typeId] || BALL_MAP.standard).color, size: 3.2 });
       }
     }
-    if (sim.phase === 'done' && !resultShown && resultTimer < 0) {
-      resultTimer = (mode === 'race' && sim.result === 'win') ? 0.35 : 0.75;
+    if (sim.phase === 'done') {
+      if (spectating) {
+        if (!spectateDoneTold) { spectateDoneTold = true; updateSpectateBanner(); }
+      } else if (!resultShown && resultTimer < 0) {
+        resultTimer = (mode === 'race' && sim.result === 'win') ? 0.35 : 0.75;
+      }
     }
   }
   // Also arm when the sim reached 'done' outside the stepping block above
   // (e.g. BBB.stepSeconds in automated playtests, or a tab-switch pause).
-  if (sim && screen === 'game' && sim.phase === 'done' && !resultShown && resultTimer < 0) {
-    resultTimer = (mode === 'race' && sim.result === 'win') ? 0.35 : 0.75;
+  if (sim && screen === 'game' && sim.phase === 'done') {
+    if (spectating) {
+      if (!spectateDoneTold) { spectateDoneTold = true; updateSpectateBanner(); }
+    } else if (!resultShown && resultTimer < 0) {
+      resultTimer = (mode === 'race' && sim.result === 'win') ? 0.35 : 0.75;
+    }
   }
-  if (resultTimer > 0) {
+  if (!spectating && resultTimer > 0) {
     resultTimer -= dt;
     if (resultTimer <= 0) { resultTimer = -1; showResult(); }
   }
@@ -1900,6 +2175,8 @@ function closeRaceFinish() {
 }
 
 function leaveRaceToMenu() {
+  exitSpectate();
+  spectateContexts.clear();
   raceClient.leaveRoom();
   raceRoom = null;
   provingForge = false;
@@ -2047,10 +2324,34 @@ function updateRaceBar() {
   const now = performance.now();
   const sorted = sortModeStandings(raceRoom.players, gm);
   const meId = raceClient.playerId;
+  const canSpectate = isLocalPlayerSpectatorEligible();
+  const watchableList = getWatchablePlayers();
+  $('race-bar').classList.toggle('spectate-ready', canSpectate && watchableList.length > 0);
+  const spectateBtn = $('btn-result-spectate');
+  if (!$('screen-result').classList.contains('hidden') && canSpectate && watchableList.length > 0) {
+    spectateBtn.textContent = watchableList.length === 1
+      ? `👁 SPECTATE ${watchableList[0].name}`
+      : '👁 SPECTATE SURVIVORS';
+    spectateBtn.classList.remove('hidden');
+  } else {
+    spectateBtn.classList.add('hidden');
+  }
   const container = $('race-players');
   container.replaceChildren();
   sorted.forEach((p, idx) => {
-    const pill = document.createElement('div');
+    const watchable = isWatchablePlayer(p);
+    const isWatching = spectating && spectateTargetId === p.id;
+    const pill = document.createElement(watchable ? 'button' : 'div');
+    if (watchable) {
+      pill.type = 'button';
+      pill.title = `Watch ${p.name} live`;
+      pill.setAttribute('aria-label', `Watch ${p.name} live`);
+      pill.setAttribute('aria-pressed', String(isWatching));
+      pill.addEventListener('click', () => {
+        AudioSys.ensure();
+        enterSpectate(p.id, p.name);
+      });
+    }
     const finished = p.finishRank !== null && p.finishRank !== undefined;
     const pulseUntil = racePulseIds.get(p.id) || 0;
     pill.className = 'race-player-pill'
@@ -2058,6 +2359,8 @@ function updateRaceBar() {
       + (idx === 0 && p.completedLevels > 0 ? ' is-leader' : '')
       + (finished ? ' is-finished' : '')
       + (!p.connected ? ' is-offline' : '')
+      + (watchable ? ' is-watchable' : '')
+      + (isWatching ? ' is-spectating' : '')
       + (pulseUntil > now ? ' pulse-advance' : '');
     const dot = document.createElement('span');
     dot.className = 'race-pill-dot'; dot.style.background = p.color;
@@ -2081,7 +2384,15 @@ function updateRaceBar() {
     fill.style.width = `${fillPct}%`;
     fill.style.background = finished ? '#ffd23f' : p.color;
     track.appendChild(fill);
-    pill.append(dot, nm, lvl, track);
+    if (watchable) {
+      const eye = document.createElement('span');
+      eye.className = 'race-pill-eye';
+      eye.setAttribute('aria-hidden', 'true');
+      eye.textContent = '👁';
+      pill.append(dot, eye, nm, lvl, track);
+    } else {
+      pill.append(dot, nm, lvl, track);
+    }
     container.appendChild(pill);
   });
   updateRaceClock();
@@ -2201,6 +2512,8 @@ const raceClient = new RaceClient({
       announceRace(`${event.playerName} was eliminated (${GAME_MODE_LABELS[gmEv] || 'mode'})`);
     }
     if (room.status === 'LOBBY') {
+      exitSpectate();
+      spectateContexts.clear();
       if (inMultiplayer || $('dialog-race-finish').open) {
         raceActiveStartedAt = null;
         provingForge = false;
@@ -2228,6 +2541,8 @@ const raceClient = new RaceClient({
         ? (me ? me.completedLevels : 0)
         : Math.min(me ? me.completedLevels : 0, Math.max(0, totalStages - 1));
       if (mode !== 'race' || raceActiveStartedAt !== room.race.startedAt) {
+        exitSpectate();
+        spectateContexts.clear();
         raceActiveStartedAt = room.race.startedAt;
         provingForge = false;
         forgeWaiting = false;
@@ -2248,8 +2563,11 @@ const raceClient = new RaceClient({
         announceRace(startMsgs[gm] || startMsgs.race);
       } else {
         updateRaceBar();
+        if (spectating) updateSpectateBanner();
       }
     } else if (room.status === 'FINISHED') {
+      exitSpectate();
+      spectateContexts.clear();
       resultTimer = -1;
       resultShown = true;
       provingForge = false;
@@ -2257,12 +2575,15 @@ const raceClient = new RaceClient({
       renderRaceFinish(room);
     }
   },
+  onSpectate: (fromPlayerId, fromName, data) => handleSpectateMessage(fromPlayerId, fromName, data),
   onError: (message) => {
     if ($('dialog-race-lobby').open) setRaceError(message);
     else if (screen === 'forge') { forgeFlash = message; refreshForgeUI(); }
     else if (mode === 'race') { floatFx(FIELD_W / 2, 220, message, '#ff5c7a', 18); announceRace(message); }
   },
   onDisconnect: (reason) => {
+    exitSpectate();
+    spectateContexts.clear();
     setRaceError(reason || 'Connection lost.');
     if (mode === 'race' || mode === 'forge-duel') {
       openRaceLobby({ keepRoom: false });

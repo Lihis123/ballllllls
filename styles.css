@@ -68,6 +68,40 @@ body {
 }
 @keyframes pulse-banner { 0%,100% { opacity: 1; } 50% { opacity: .55; } }
 
+/* ---------- Spectate ---------- */
+#spectate-banner {
+  position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 10px; z-index: 7;
+  max-width: calc(100% - 16px);
+  background: rgba(20,8,50,.88); border: 1px solid var(--gold); color: var(--gold);
+  padding: 6px 8px 6px 16px; border-radius: 999px;
+  font-size: 13px; font-weight: 800; letter-spacing: .06em; pointer-events: none; white-space: nowrap;
+}
+#spectate-label { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+#spectate-banner button {
+  pointer-events: auto; cursor: pointer; border: 1px solid rgba(255,210,63,.6);
+  background: rgba(255,210,63,.18); color: #fff; border-radius: 999px;
+  min-height: 32px; padding: 4px 12px; font-size: 12px; font-weight: 800; flex: none;
+}
+#race-bar.spectate-ready { position: relative; z-index: 25; }
+button.race-player-pill { font: inherit; appearance: none; }
+.race-player-pill.is-watchable {
+  cursor: pointer;
+  border-color: rgba(255, 210, 63, 0.7);
+  background: rgba(65, 32, 128, 0.9);
+  transition: transform 0.12s ease, box-shadow 0.12s ease, border-color 0.12s ease;
+}
+.race-player-pill.is-watchable:hover {
+  border-color: var(--gold);
+  box-shadow: 0 0 12px rgba(255, 210, 63, 0.45);
+  transform: translateY(-1px);
+}
+.race-player-pill.is-spectating {
+  border-color: #fff;
+  box-shadow: 0 0 0 2px rgba(255, 210, 63, 0.85), 0 0 14px rgba(255, 210, 63, 0.45);
+}
+.race-pill-eye { font-size: 11px; opacity: 0.95; }
+
 /* ---------- Controls ---------- */
 #controls {
   display: flex; align-items: center; gap: 8px;

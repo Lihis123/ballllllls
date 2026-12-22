@@ -27,7 +27,7 @@ import {
   forgeClearBonus,
 } from '../src/modes.js';
 import { PRESETS } from '../src/balls.js';
-import { createSimulation, simulate, remainingTargets, remainingDestructible } from '../src/engine.js';
+import { createSimulation, launch, stepSimulation, simulate, remainingTargets, remainingDestructible } from '../src/engine.js';
 import { LEVELS, levelById } from '../src/levels.js';
 import {
   createInitialRoom,
@@ -36,6 +36,7 @@ import {
   startRace,
   recordAttemptResult,
   submitForgeBoard,
+  sanitizeSpectateMessage,
   toPublicRoom,
   stageCountForRoom,
 } from '../src/net/roomLogic.js';
@@ -407,4 +408,102 @@ test('recordLevelCleared keeps race semantics when a mode room is used via the l
   assert.equal(pub.players[0].lives, 3);
   assert.equal(pub.players[0].eliminated, false);
   assert.equal(ps[0].completedLevels, 0);
+});
+
+test('sanitizeSpectateMessage validates payloads, clamps angles, normalizes speed, and preserves forge stageIndex', () => {
+  // Rejects non-RACING rooms and missing/eliminated senders
+  const lobby = createInitialRoom('SPEC', 0);
+  const lp = joinRoomPlayer(lobby, { name: 'A', makeId: makeIdFactory() }).player;
+  assert.equal(sanitizeSpectateMessage(lobby, lp, { kind: 'aim', angle: 10 }), null);
+
+  const { room: gauntlet, ps: gp } = setupRoom('gauntlet', { players: 2, levelCount: 3 });
+  assert.equal(sanitizeSpectateMessage(gauntlet, null, { kind: 'aim', angle: 10 }), null);
+  gp[1].eliminated = true;
+  assert.equal(sanitizeSpectateMessage(gauntlet, gp[1], { kind: 'aim', angle: 10 }), null);
+
+  // Invalid kinds, speeds, angles, levelId, loadoutQueue
+  assert.equal(sanitizeSpectateMessage(gauntlet, gp[0], { kind: 'bogus', angle: 0 }), null);
+  assert.equal(sanitizeSpectateMessage(gauntlet, gp[0], { kind: 'speed', speed: 3 }), null);
+  assert.equal(sanitizeSpectateMessage(gauntlet, gp[0], { kind: 'aim', angle: 'bad' }), null);
+  assert.equal(sanitizeSpectateMessage(gauntlet, gp[0], { kind: 'attempt', gameMode: 'gauntlet', levelId: 0, loadoutQueue: ['standard'] }), null);
+  assert.equal(sanitizeSpectateMessage(gauntlet, gp[0], { kind: 'attempt', gameMode: 'gauntlet', levelId: 1, loadoutQueue: ['not-a-ball'] }), null);
+  assert.equal(sanitizeSpectateMessage(gauntlet, gp[0], { kind: 'attempt', gameMode: 'race', levelId: 1, loadoutQueue: ['standard'] }), null);
+
+  // Valid aim, launch, speed, and gauntlet attempt
+  assert.deepEqual(sanitizeSpectateMessage(gauntlet, gp[0], { kind: 'aim', angle: 95 }), { kind: 'aim', angle: 60 });
+  assert.deepEqual(sanitizeSpectateMessage(gauntlet, gp[0], { kind: 'aim', angle: -120 }), { kind: 'aim', angle: -60 });
+  assert.deepEqual(sanitizeSpectateMessage(gauntlet, gp[0], { kind: 'speed', speed: 4 }), { kind: 'speed', speed: 4 });
+  assert.deepEqual(
+    sanitizeSpectateMessage(gauntlet, gp[0], { kind: 'launch', angle: -75, speed: 2 }),
+    { kind: 'launch', angle: -60, speed: 2 },
+  );
+  assert.deepEqual(
+    sanitizeSpectateMessage(gauntlet, gp[0], { kind: 'launch', angle: 12, speed: 9 }),
+    { kind: 'launch', angle: 12, speed: 1 },
+  );
+  assert.deepEqual(
+    sanitizeSpectateMessage(gauntlet, gp[0], {
+      kind: 'attempt',
+      gameMode: 'gauntlet',
+      levelId: 4,
+      loadoutQueue: ['heavy', 'invalid', 'standard'],
+      aimAngle: 88,
+      speed: 2,
+    }),
+    {
+      kind: 'attempt',
+      gameMode: 'gauntlet',
+      levelId: 4,
+      loadoutQueue: ['heavy', 'standard'],
+      aimAngle: 60,
+      speed: 2,
+    },
+  );
+
+  // Endless Duel validation
+  const { room: endless, ps: ep } = setupRoom('endless-duel', { players: 2 });
+  assert.equal(sanitizeSpectateMessage(endless, ep[0], {
+    kind: 'attempt', gameMode: 'endless-duel', endlessSeed: 0, depth: 1, loadoutQueue: ['standard'],
+  }), null);
+  assert.deepEqual(
+    sanitizeSpectateMessage(endless, ep[0], {
+      kind: 'attempt', gameMode: 'endless-duel', endlessSeed: 12345, depth: 3, loadoutQueue: ['swarm'], aimAngle: -10, speed: 4,
+    }),
+    { kind: 'attempt', gameMode: 'endless-duel', endlessSeed: 12345, depth: 3, loadoutQueue: ['swarm'], aimAngle: -10, speed: 4 },
+  );
+
+  // Forge Duel validation + stageIndex preservation
+  const { room: forge, ps: fp } = setupRoom('forge-duel', { players: 2 });
+  const rows = forgeRowsWith([[0, 4, 8], [5, 0, 1], [5, 8, 1]]);
+  for (const p of fp) submitForgeBoard(forge, p.id, rows, 2000);
+  assert.equal(sanitizeSpectateMessage(forge, fp[0], {
+    kind: 'attempt', gameMode: 'forge-duel', forgeRows: emptyForgeRows(), loadoutQueue: ['standard'],
+  }), null);
+  const cleanForge = sanitizeSpectateMessage(forge, fp[0], {
+    kind: 'attempt', gameMode: 'forge-duel', forgeRows: rows, stageIndex: 1, loadoutQueue: ['piercer'], aimAngle: 5, speed: 1,
+  });
+  assert.equal(cleanForge.kind, 'attempt');
+  assert.equal(cleanForge.gameMode, 'forge-duel');
+  assert.equal(cleanForge.stageIndex, 1);
+  assert.deepEqual(cleanForge.loadoutQueue, ['piercer']);
+  assert.deepEqual(cleanForge.forgeRows, rows);
+  assert.ok(cleanForge.forgeBurst > 0);
+});
+
+test('spectate replay parity: rebuilding from spawnQueue and stepping 1/60 is deterministic', () => {
+  const level = levelById(5) || LEVELS[0];
+  const streamer = createSimulation(level, { seed: 1, allocation: { heavy: 2, splitter: 2, standard: 12 } });
+  const queue = [...streamer.spawnQueue];
+  const angle = -17.5;
+  launch(streamer, angle);
+  while (streamer.phase !== 'done') stepSimulation(streamer, 1 / 60);
+
+  const spectator = createSimulation(level, { seed: 1, loadout: queue });
+  launch(spectator, angle);
+  while (spectator.phase !== 'done') stepSimulation(spectator, 1 / 60);
+
+  assert.equal(spectator.result, streamer.result);
+  assert.equal(spectator.score, streamer.score);
+  assert.equal(spectator.destroyedCount, streamer.destroyedCount);
+  assert.equal(spectator.time, streamer.time);
 });
