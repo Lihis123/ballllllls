@@ -344,6 +344,7 @@ function isLocalPlayerSpectatorEligible() {
   if (total > 0 && (me?.completedLevels || 0) >= total) return true;
   if (gm === 'gauntlet' && (mpModeState?.lives ?? GAUNTLET_LIVES) <= 0) return true;
   if (gm === 'endless-duel' && resultShown && sim?.result === 'lose') return true;
+  if (gm === 'score-rush' && resultShown && total > 0 && raceStageIndex + 1 >= total) return true;
   return false;
 }
 function isWatchablePlayer(p) {
@@ -451,40 +452,38 @@ function updateSpectateBanner() {
   banner.classList.remove('hidden');
   const target = raceRoom?.players?.find(p => p.id === spectateTargetId);
   const targetOut = !target || !target.connected || target.eliminated;
-  const state = targetOut && sim?.phase === 'done'
-    ? `${spectateTargetName} is out — click another player`
-    : sim?.phase === 'done'
-      ? `${spectateTargetName}: ${sim.result === 'win' ? 'clear!' : 'burst spent'} — waiting for next board…`
-      : sim?.phase === 'firing'
-        ? `${spectateTargetName}: firing…`
-        : `${spectateTargetName}: aiming…`;
+  const ctx = spectateContexts.get(spectateTargetId);
+  const state = !ctx?.attempt
+    ? (targetOut ? `${spectateTargetName} is out — click another player` : `Waiting for ${spectateTargetName}'s live board…`)
+    : targetOut && sim?.phase === 'done'
+      ? `${spectateTargetName} is out — click another player`
+      : sim?.phase === 'done'
+        ? `${spectateTargetName}: ${sim.result === 'win' ? 'clear!' : 'burst spent'} — waiting for next board…`
+        : sim?.phase === 'firing'
+          ? `${spectateTargetName}: firing…`
+          : `${spectateTargetName}: aiming…`;
   $('spectate-label').textContent = `👁 SPECTATING · ${state}`;
 }
 
 function enterSpectate(playerId, name = '') {
   const ctx = spectateContexts.get(playerId);
-  if (!ctx?.attempt) {
-    const msg = 'Waiting for live board…';
-    if ($('screen-result').classList.contains('hidden')) {
-      floatFx(FIELD_W / 2, 220, msg, '#ffd23f', 18);
-    } else {
-      $('result-text').textContent = msg;
-    }
-    return;
-  }
   if (!spectating) {
     savedView = { sim, currentLevel, aimAngle, mode, resultShown };
   }
   spectating = true;
   spectateTargetId = playerId;
-  spectateTargetName = name || ctx.name || 'Player';
-  ctx.name = spectateTargetName;
-  if (!buildSpectatorSim(ctx)) return;
+  spectateTargetName = name || ctx?.name || 'Player';
+  if (ctx) ctx.name = spectateTargetName;
   screen = 'game';
   paused = false;
   resultTimer = -1;
   hideScreens();
   showGameUI(true);
+  if (ctx?.attempt) {
+    buildSpectatorSim(ctx);
+  } else {
+    updateSpectateBanner();
+  }
   updateRaceBar();
 }
 
@@ -3100,5 +3099,13 @@ window.BBB = {
   },
 };
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  const hadSwController = Boolean(navigator.serviceWorker.controller);
+  let swReloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadSwController && !swReloaded && screen === 'menu' && !raceRoom) {
+      swReloaded = true;
+      location.reload();
+    }
+  });
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }

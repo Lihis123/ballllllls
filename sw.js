@@ -1,5 +1,5 @@
 // BALLLLLLLS! service worker — offline app shell cache (bump VERSION to update).
-const VERSION = 'ballllllls-v17';
+const VERSION = 'ballllllls-v18';
 const ASSETS = [
   '.', 'index.html', 'styles.css', 'manifest.webmanifest', 'icon.svg',
   'src/main.js', 'src/engine.js', 'src/blocks.js', 'src/levels.js', 'src/balls.js', 'src/modes.js',
@@ -14,14 +14,34 @@ self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== VERSION).map(k => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
+function isAppShellRequest(request, url) {
+  if (request.mode === 'navigate') return true;
+  const p = url.pathname;
+  if (p.endsWith('/')) return true;
+  return /\.(?:html|js|css|webmanifest)$/i.test(p) || !/\.[a-z0-9]+$/i.test(p.split('/').pop() || '');
+}
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
-  if (new URL(e.request.url).origin !== location.origin) return;
+  const url = new URL(e.request.url);
+  if (url.origin !== location.origin) return;
+  if (isAppShellRequest(e.request, url)) {
+    // Network-first for HTML/JS/CSS so deployed updates take effect immediately.
+    e.respondWith(
+      fetch(e.request, { cache: 'no-cache' }).then(res => {
+        if (res.ok) {
+          const copy = res.clone();
+          caches.open(VERSION).then(c => c.put(e.request, copy));
+        }
+        return res;
+      }).catch(() => caches.match(e.request, { ignoreSearch: true }))
+    );
+    return;
+  }
   e.respondWith(
     caches.match(e.request, { ignoreSearch: true }).then(hit =>
       hit || fetch(e.request).then(res => {
         const copy = res.clone();
-        if (res.ok && new URL(e.request.url).origin === location.origin)
+        if (res.ok && url.origin === location.origin)
           caches.open(VERSION).then(c => c.put(e.request, copy));
         return res;
       }).catch(() => hit)
