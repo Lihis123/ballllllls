@@ -9,9 +9,10 @@ import {
 import { BALL_TYPES, BALL_MAP, sanitizeAllocation, allocationCost, fillStandard, presetAllocation, PRESETS } from './balls.js';
 import { RaceClient, resolveRaceServerUrl } from './net/client.js';
 import {
-  DEFAULT_RACE_SERVER_URL, formatRaceTime, formatRaceTimePrecise,
+  DEFAULT_RACE_SERVER_URL, PUBLIC_GAME_URL, formatRaceTime, formatRaceTimePrecise,
   normalizeRoomCode, sanitizePlayerName, sortRaceStandings,
 } from './net/protocol.js';
+import { renderQrSvg } from './qr.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('game'), ctx = canvas.getContext('2d');
@@ -133,19 +134,29 @@ const SampleBank = {
 };
 
 // ---------------- canvas / view ----------------
-let view = { scale: 1, ox: 0, oy: 0, w: 0, h: 0 };
+let view = { scale: 1, ox: 0, oy: 0, w: 0, h: 0, bw: 0, bh: 0 };
 function resize() {
   const r = canvas.parentElement.getBoundingClientRect();
+  if (r.width < 1 || r.height < 1) return;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  canvas.width = Math.max(1, Math.round(r.width * dpr));
-  canvas.height = Math.max(1, Math.round(r.height * dpr));
-  view.w = r.width; view.h = r.height;
+  const bw = Math.max(1, Math.round(r.width * dpr));
+  const bh = Math.max(1, Math.round(r.height * dpr));
+  if (bw !== view.bw || bh !== view.bh || dpr !== view.dpr) {
+    canvas.width = bw; canvas.height = bh;
+    view.bw = bw; view.bh = bh;
+  }
+  view.w = r.width; view.h = r.height; view.dpr = dpr;
+  // Uniform scale, centred on both axes: the field always keeps its true
+  // FIELD_W×FIELD_H aspect (symmetric letterbox), never a non-uniform stretch.
   view.scale = Math.min(r.width / FIELD_W, r.height / FIELD_H);
   view.ox = (r.width - FIELD_W * view.scale) / 2;
   view.oy = (r.height - FIELD_H * view.scale) / 2;
-  view.dpr = dpr;
 }
 window.addEventListener('resize', resize);
+// #stage also changes size whenever HUD/loadout/controls/race-bar toggle —
+// without this the backing store keeps the (taller, menu-state) size and the
+// field gets squashed into the smaller in-game stage.
+if ('ResizeObserver' in window) new ResizeObserver(resize).observe(canvas.parentElement);
 const toLogical = (clientX, clientY) => {
   const r = canvas.getBoundingClientRect();
   return { x: (clientX - r.left - view.ox) / view.scale, y: (clientY - r.top - view.oy) / view.scale };
@@ -296,6 +307,7 @@ function showGameUI(on) {
   $('loadout').classList.toggle('hidden', !on);
   $('race-bar').classList.toggle('hidden', !(on && mode === 'race' && raceRoom));
   if (!on) $('aim-banner').classList.add('hidden');
+  resize(); // stage size just changed — refit the field in the same frame
 }
 function hideScreens() {
   for (const id of ['screen-menu', 'screen-levels', 'screen-how', 'screen-blocks', 'screen-pause', 'screen-result'])
@@ -424,7 +436,7 @@ $('btn-retry').addEventListener('click', retryCurrentLevel);
 window.addEventListener('keydown', e => {
   const tag = document.activeElement?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-  if ($('dialog-race-lobby').open || $('dialog-race-finish').open) return;
+  if ($('dialog-race-lobby').open || $('dialog-race-finish').open || $('dialog-qr').open) return;
   if (!$('screen-result').classList.contains('hidden')) {
     if (e.code === 'Space' || e.code === 'Enter') {
       e.preventDefault();
@@ -1262,7 +1274,29 @@ function setRoomUrlParam(code) {
 }
 
 function getInviteUrl(code) {
-  return `${window.location.origin}${window.location.pathname}?room=${code}`;
+  const isLocal = !location.protocol.startsWith('http')
+    || location.hostname === 'localhost'
+    || location.hostname === '127.0.0.1';
+  const base = isLocal ? PUBLIC_GAME_URL : `${window.location.origin}${window.location.pathname}`;
+  return `${base}?room=${code}`;
+}
+
+let activeQrUrl = PUBLIC_GAME_URL;
+let activeQrTitle = 'BALLLLLLLS!';
+function openQrDialog({ url = PUBLIC_GAME_URL, title = 'Share Game QR', subtitle = 'Scan with a phone camera to open the game.', eyebrow = 'SCAN TO PLAY' } = {}) {
+  activeQrUrl = url;
+  activeQrTitle = title;
+  $('qr-dialog-eyebrow').textContent = eyebrow;
+  $('qr-dialog-heading').textContent = title;
+  $('qr-dialog-sub').textContent = subtitle;
+  $('qr-url-text').textContent = url;
+  $('qr-svg-wrap').innerHTML = renderQrSvg(url, { label: `QR code for ${url}` });
+  const dlg = $('dialog-qr');
+  if (!dlg.open) dlg.showModal();
+}
+function closeQrDialog() {
+  const dlg = $('dialog-qr');
+  if (dlg.open) dlg.close();
 }
 
 function setRaceError(msg) {
@@ -1625,6 +1659,26 @@ $('btn-race-ready').addEventListener('click', () => {
 $('btn-race-leave').addEventListener('click', leaveRaceToMenu);
 $('btn-race-rematch').addEventListener('click', () => raceClient.returnToLobby());
 $('btn-race-finish-leave').addEventListener('click', leaveRaceToMenu);
+$('btn-qr').addEventListener('click', () => {
+  AudioSys.ensure();
+  openQrDialog({
+    url: PUBLIC_GAME_URL,
+    title: 'Share Game QR',
+    subtitle: 'Scan with a phone camera to open BALLLLLLLS! on any device.',
+    eyebrow: 'SCAN TO PLAY',
+  });
+});
+$('btn-race-qr').addEventListener('click', () => {
+  if (!raceRoom) return;
+  openQrDialog({
+    url: getInviteUrl(raceRoom.roomCode),
+    title: `Join Room ${raceRoom.roomCode}`,
+    subtitle: 'Scan to jump straight into this multiplayer race lobby.',
+    eyebrow: 'ROOM INVITE QR',
+  });
+});
+$('btn-qr-close').addEventListener('click', closeQrDialog);
+$('btn-qr-done').addEventListener('click', closeQrDialog);
 
 // Native Web Share when supported
 if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
@@ -1637,6 +1691,14 @@ if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       title: 'BALLLLLLLS! Multiplayer Race',
       text: `Race me in BALLLLLLLS! Room code: ${raceRoom.roomCode}`,
       url,
+    }).catch(() => {});
+  });
+  const qrShareBtn = $('btn-qr-share');
+  qrShareBtn.hidden = false;
+  qrShareBtn.addEventListener('click', () => {
+    navigator.share({
+      title: activeQrTitle,
+      url: activeQrUrl,
     }).catch(() => {});
   });
 }
@@ -1719,6 +1781,7 @@ window.BBB = {
   get raceRoom() { return raceRoom; },
   get raceClient() { return raceClient; },
   openRaceLobby,
+  openQrDialog,
   startLevel, launchSim, setAim, LEVELS, levelById,
   setLoadout(alloc) { applyAllocation(alloc); return sim ? { pending: sim.pending, cost: sim.burstCost, budget: sim.burstBudget, counts: sim.loadout.counts } : null; },
   getLoadout() { return { allocation: { ...uiAllocation }, counts: sim ? sim.loadout.counts : null }; },

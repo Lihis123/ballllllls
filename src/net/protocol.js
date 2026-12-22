@@ -11,6 +11,7 @@ export const DEFAULT_RACE_LEVELS = 10;
 export const COURSE_MODES = ['campaign', 'escalating', 'random'];
 export const PLAYER_COLORS = ['#5ce1ff', '#ffd23f', '#ff6b9d', '#63f5b2'];
 export const DEFAULT_RACE_SERVER_URL = 'https://ballllllls-race.ville-mannermaa.workers.dev';
+export const PUBLIC_GAME_URL = 'https://lihis123.github.io/ballllllls/';
 
 export function generateRoomCode(randomFn = Math.random) {
   let code = '';

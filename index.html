@@ -86,6 +86,7 @@
       <div class="menu-row">
         <button id="btn-how" class="big-btn small">HOW TO PLAY</button>
         <button id="btn-blocks" class="big-btn small">100 BLOCKS</button>
+        <button id="btn-qr" class="big-btn small">QR CODE</button>
       </div>
       <div id="menu-progress" class="menu-progress"></div>
     </div>
@@ -210,6 +211,7 @@
               <button id="btn-race-copy" type="button" class="big-btn small" command="--copy" commandfor="race-invite-url">Copy Link</button>
               <span class="copy-tip" role="status"></span>
             </span>
+            <button id="btn-race-qr" type="button" class="big-btn small">QR</button>
             <button id="btn-race-share" type="button" class="big-btn small" hidden>Share</button>
           </div>
         </div>
@@ -270,6 +272,30 @@
       <div class="race-actions">
         <button id="btn-race-rematch" type="button" class="big-btn primary">BACK TO LOBBY</button>
         <button id="btn-race-finish-leave" type="button" class="big-btn">LEAVE ROOM</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- QR CODE SHARE DIALOG -->
+  <dialog id="dialog-qr" class="race-dialog qr-dialog" aria-labelledby="qr-dialog-heading">
+    <div class="race-dialog-inner">
+      <div class="race-head">
+        <div>
+          <p id="qr-dialog-eyebrow" class="race-eyebrow">SCAN TO PLAY</p>
+          <h1 id="qr-dialog-heading">Share Game QR</h1>
+        </div>
+        <button id="btn-qr-close" type="button" class="icon-btn close-btn" aria-label="Close QR code">✕</button>
+      </div>
+      <p id="qr-dialog-sub" class="menu-desc"></p>
+      <div id="qr-svg-wrap" class="qr-card"></div>
+      <p id="qr-url-text" class="qr-url-text"></p>
+      <div class="race-actions">
+        <span class="copy-wrap">
+          <button id="btn-qr-copy" type="button" class="big-btn small" command="--copy" commandfor="qr-url-text">Copy URL</button>
+          <span class="copy-tip" role="status"></span>
+        </span>
+        <button id="btn-qr-share" type="button" class="big-btn small" hidden>Share</button>
+        <button id="btn-qr-done" type="button" class="big-btn primary small">CLOSE</button>
       </div>
     </div>
   </dialog>
