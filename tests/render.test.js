@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   GRAPHICS_DEFAULTS,
+  GRAPHICS_DEFAULT_VERSION,
   sanitizeGraphicsSettings,
+  migrateSavedGraphicsSettings,
   particleDensityScale,
   QualityGovernor,
 } from '../src/render/settings.js';
@@ -31,6 +33,29 @@ test('sanitizeGraphicsSettings: defaults and invalid values fall back cleanly', 
   assert.equal(particleDensityScale('normal'), 1);
   assert.equal(particleDensityScale('reduced'), 0.4);
   assert.equal(particleDensityScale('off'), 0);
+});
+
+test('migrateSavedGraphicsSettings: upgrades legacy saved classic to v2 once, then preserves choice', () => {
+  const empty = migrateSavedGraphicsSettings();
+  assert.equal(empty.migrated, true);
+  assert.equal(empty.settings.graphicsSet, 'v2');
+  assert.equal(empty.settings.graphicsSetVersion, GRAPHICS_DEFAULT_VERSION);
+
+  const legacy = migrateSavedGraphicsSettings({ graphicsSet: 'classic', quality: 'low' });
+  assert.equal(legacy.migrated, true);
+  assert.equal(legacy.settings.graphicsSet, 'v2');
+  assert.equal(legacy.settings.quality, 'low');
+  assert.equal(legacy.settings.graphicsSetVersion, GRAPHICS_DEFAULT_VERSION);
+
+  const explicitClassic = migrateSavedGraphicsSettings({ graphicsSet: 'classic', graphicsSetVersion: GRAPHICS_DEFAULT_VERSION });
+  assert.equal(explicitClassic.migrated, false);
+  assert.equal(explicitClassic.settings.graphicsSet, 'classic');
+  assert.equal(explicitClassic.settings.graphicsSetVersion, GRAPHICS_DEFAULT_VERSION);
+
+  const explicitV2 = migrateSavedGraphicsSettings({ graphicsSet: 'v2', graphicsSetVersion: GRAPHICS_DEFAULT_VERSION });
+  assert.equal(explicitV2.migrated, false);
+  assert.equal(explicitV2.settings.graphicsSet, 'v2');
+  assert.equal(explicitV2.settings.graphicsSetVersion, GRAPHICS_DEFAULT_VERSION);
 });
 
 test('QualityGovernor: auto steps down on slow frames and steps back up on fast frames', () => {

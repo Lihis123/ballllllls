@@ -36,7 +36,12 @@ import {
 } from './net/protocol.js';
 import { renderQrSvg } from './qr.js';
 import { playRaceFinishAnimation, closeRaceFinishDialog, wireRaceFinishDialog } from './raceFinishAnim.js';
-import { sanitizeGraphicsSettings, particleDensityScale, QualityGovernor } from './render/settings.js';
+import {
+  GRAPHICS_DEFAULT_VERSION,
+  migrateSavedGraphicsSettings,
+  particleDensityScale,
+  QualityGovernor,
+} from './render/settings.js';
 import { ParticlePool, trailEmitChance } from './render/particles.js';
 import { rr, drawIcon, drawIconV2, hexLuminance } from './render/icons.js';
 import { RenderCache } from './render/cache.js';
@@ -54,12 +59,14 @@ const store = {
 };
 const progress = Object.assign({ unlocked: 1, stars: {}, scores: {} }, store.get('bbb_progress', {}));
 const savedSettings = store.get('bbb_settings', {});
+const { settings: gfxSettings, migrated: gfxMigrated } = migrateSavedGraphicsSettings(savedSettings);
 const settings = Object.assign(
   { sound: true, speedIdx: 0, loadout: null, playerName: '', soloGauntletLock: false, lastGameConfig: null },
   savedSettings,
-  sanitizeGraphicsSettings(savedSettings),
+  gfxSettings,
 );
 settings.lastGameConfig = sanitizeGameConfig(savedSettings.lastGameConfig);
+if (gfxMigrated) store.set('bbb_settings', settings);
 const fpsOverride = new URLSearchParams(location.search).get('fps') === '1';
 const governor = new QualityGovernor({ mode: settings.quality });
 const renderCache = new RenderCache();
@@ -1066,6 +1073,7 @@ document.querySelectorAll('[data-setting]').forEach(btn => {
     const key = btn.dataset.setting;
     const val = btn.dataset.value;
     settings[key] = val;
+    if (key === 'graphicsSet') settings.graphicsSetVersion = GRAPHICS_DEFAULT_VERSION;
     if (key === 'particles' && val === 'off') particlePool.clear();
     applyGraphicsChange();
   });
@@ -3655,6 +3663,7 @@ window.BBB = {
   setGraphics(set) {
     if (set !== 'classic' && set !== 'v2') return settings.graphicsSet;
     settings.graphicsSet = set;
+    settings.graphicsSetVersion = GRAPHICS_DEFAULT_VERSION;
     applyGraphicsChange();
     return settings.graphicsSet;
   },

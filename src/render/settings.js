@@ -12,6 +12,8 @@ const VALID_SETS = new Set(['classic', 'v2']);
 const VALID_QUALITIES = new Set(['auto', 'high', 'low']);
 const VALID_PARTICLES = new Set(['normal', 'reduced', 'off']);
 
+export const GRAPHICS_DEFAULT_VERSION = 2;
+
 export function sanitizeGraphicsSettings(raw = {}) {
   const src = raw && typeof raw === 'object' ? raw : {};
   return {
@@ -21,6 +23,21 @@ export function sanitizeGraphicsSettings(raw = {}) {
     screenshake: typeof src.screenshake === 'boolean' ? src.screenshake : GRAPHICS_DEFAULTS.screenshake,
     showFps: typeof src.showFps === 'boolean' ? src.showFps : GRAPHICS_DEFAULTS.showFps,
   };
+}
+
+// One-time migration moving returning players who inherited the legacy 'classic'
+// default in localStorage onto V2 while preserving any explicit post-migration choice.
+export function migrateSavedGraphicsSettings(raw = {}) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const settings = sanitizeGraphicsSettings(src);
+  const savedVer = Number(src.graphicsSetVersion) || 0;
+  if (savedVer < GRAPHICS_DEFAULT_VERSION) {
+    settings.graphicsSet = GRAPHICS_DEFAULTS.graphicsSet;
+    settings.graphicsSetVersion = GRAPHICS_DEFAULT_VERSION;
+    return { settings, migrated: true };
+  }
+  settings.graphicsSetVersion = savedVer;
+  return { settings, migrated: false };
 }
 
 export function particleDensityScale(particlesMode) {
