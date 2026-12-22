@@ -305,6 +305,11 @@ function raceStageTotal() {
 }
 function lockedAllocationFor(level) {
   if (activeGameMode() !== 'gauntlet' || !level) return null;
+  // Free loadout choice unless the host (MP) / player (solo) opted into locking.
+  const lockOn = mode === 'race'
+    ? Boolean(raceRoom?.config?.lockLoadout)
+    : Boolean(soloSession?.lockLoadout);
+  if (!lockOn) return null;
   const preset = mode === 'race'
     ? (raceRoom?.config?.loadoutPreset || 'standard')
     : (soloSession?.loadoutPreset || 'standard');
@@ -691,6 +696,7 @@ function startSoloMode(gm) {
   soloSession = {
     gameMode: gm, stageIndex: 0, levelIds: [], score: 0, clears: 0,
     lives: GAUNTLET_LIVES, budgetPct: GAUNTLET_DEFAULT_BUDGET_PCT, loadoutPreset: 'standard',
+    lockLoadout: gm === 'gauntlet' ? Boolean(document.getElementById('solo-gauntlet-lock')?.checked) : false,
     seed: gm === 'endless-duel' ? dailySeed() : seed, depth: 1,
   };
   if (gm === 'score-rush') soloSession.levelIds = buildSoloStages(gm, { levelCount: 5, seed });
@@ -1890,6 +1896,7 @@ function renderRaceLobby(room) {
   const gmSel = $('race-game-mode');
   const budgetSel = $('race-budget-pct');
   const presetSel = $('race-loadout-preset');
+  const lockChk = $('race-lock-loadout');
   const gm = room.config.gameMode || 'race';
   lvlSel.value = String(room.config.levelCount);
   modeSel.value = room.config.courseMode;
@@ -1897,6 +1904,7 @@ function renderRaceLobby(room) {
   gmSel.value = gm;
   budgetSel.value = String(room.config.budgetPct ?? 75);
   presetSel.value = room.config.loadoutPreset || 'standard';
+  lockChk.checked = Boolean(room.config.lockLoadout);
   if (document.activeElement !== seedInp) seedInp.value = room.config.seedRaw || '';
   lvlSel.disabled = !isHost;
   modeSel.disabled = !isHost;
@@ -1905,6 +1913,7 @@ function renderRaceLobby(room) {
   gmSel.disabled = !isHost;
   budgetSel.disabled = !isHost;
   presetSel.disabled = !isHost;
+  lockChk.disabled = !isHost;
 
   const isCampaign = room.config.courseMode === 'campaign';
   const isStageMode = gm !== 'endless-duel' && gm !== 'forge-duel';
@@ -1914,6 +1923,7 @@ function renderRaceLobby(room) {
   $('race-seed-wrap').hidden = !isStageMode || isCampaign;
   $('race-budget-wrap').hidden = gm !== 'gauntlet';
   $('race-loadout-wrap').hidden = gm !== 'gauntlet';
+  $('race-lock-wrap').hidden = gm !== 'gauntlet';
 
   const list = $('race-player-list');
   list.replaceChildren();
@@ -1950,7 +1960,7 @@ function renderRaceLobby(room) {
   const summaryByMode = {
     race: `First to clear ${n} level${n === 1 ? '' : 's'} wins · ${modeLabel} · Same levels for all (${room.players.length}/${room.maxPlayers}).`,
     'score-rush': `${n} board${n === 1 ? '' : 's'}, one burst each — highest total score wins · ${modeLabel} · Partial destruction counts.`,
-    gauntlet: `${GAUNTLET_LIVES} lives over ${n} boards · ${room.config.budgetPct ?? 75}% burst budget, ${room.config.loadoutPreset || 'standard'} loadout locked · Last player standing wins.`,
+    gauntlet: `${GAUNTLET_LIVES} lives over ${n} boards · ${room.config.budgetPct ?? 75}% burst budget · ${room.config.lockLoadout ? `${room.config.loadoutPreset || 'standard'} loadout locked` : 'free loadout choice'} · Last player standing wins.`,
     'target-hunt': `Destroy the marked target on ${n} board${n === 1 ? '' : 's'} — first to clear them all wins. Everything else is optional.`,
     'endless-duel': 'Shared-seed descent — same board at every depth for everyone. One failed burst eliminates you; deepest wins.',
     'forge-duel': 'Everyone forges a board (prove it beatable first), then breaks every rival\'s board within 3 bursts each. Highest Forge score wins.',
@@ -2275,6 +2285,7 @@ $('btn-race-join').addEventListener('click', async () => {
 $('race-game-mode').addEventListener('change', e => raceClient.updateLobby({ gameMode: e.target.value }));
 $('race-budget-pct').addEventListener('change', e => raceClient.updateLobby({ budgetPct: +e.target.value }));
 $('race-loadout-preset').addEventListener('change', e => raceClient.updateLobby({ loadoutPreset: e.target.value }));
+$('race-lock-loadout').addEventListener('change', e => raceClient.updateLobby({ lockLoadout: e.target.checked }));
 $('race-level-count').addEventListener('change', e => raceClient.updateLobby({ levelCount: +e.target.value }));
 $('race-course-mode').addEventListener('change', e => raceClient.updateLobby({ courseMode: e.target.value }));
 $('race-start-level').addEventListener('change', e => raceClient.updateLobby({ startLevel: +e.target.value }));

@@ -116,7 +116,7 @@
         <h3>Controls</h3>
         <p>Drag on the field to aim · ← → fine aim · <b>Space</b> launch · <b>R</b> retry · <b>Esc</b> pause. Touch &amp; mouse fully supported. Speed button cycles 1×/2×/4×.</p>
         <h3>Game modes</h3>
-        <p>From <b>GAME MODES</b> (or the multiplayer lobby): <b>Score Rush</b> — five boards, one burst each, partial destruction counts. <b>Gauntlet</b> — 3 lives across a ladder with a cut burst budget and locked loadout. <b>Target Hunt</b> — only the marked prize block (Idol / Crown / Core / Diamond…) must fall. <b>Endless Duel</b> — shared-seed descent, one fail ends it. <b>Forge Duel</b> — build a board in the Forge editor, prove you can beat it, then break rival boards.</p>
+        <p>From <b>GAME MODES</b> (or the multiplayer lobby): <b>Score Rush</b> — five boards, one burst each, partial destruction counts. <b>Gauntlet</b> — 3 lives across a ladder with a cut burst budget; the loadout is free unless the host locks it to a preset. <b>Target Hunt</b> — only the marked prize block (Idol / Crown / Core / Diamond…) must fall. <b>Endless Duel</b> — shared-seed descent, one fail ends it. <b>Forge Duel</b> — build a board in the Forge editor, prove you can beat it, then break rival boards.</p>
         <h3>Winning notes</h3>
         <p>Mirrors, portals and gates are indestructible utilities — they don't need destroying. Finish with burst balls unspent for ★★★. Your aim guide shows only the <i>first</i> ball's path; splitters and gates change everything after.</p>
       </div>
@@ -148,7 +148,8 @@
         </div>
         <div class="mode-card">
           <h3>Gauntlet</h3>
-          <p>3 lives, a cut-down burst budget and a locked loadout across a 10-board ladder. Failures cost hearts.</p>
+          <p>3 lives and a cut-down burst budget across a 10-board ladder. Failures cost hearts. Your loadout is free unless you lock it here.</p>
+          <label class="mode-check"><input type="checkbox" id="solo-gauntlet-lock"> Lock loadout to the Standard preset</label>
           <button class="big-btn small solo-mode-btn" data-mode="gauntlet">PLAY SOLO</button>
         </div>
         <div class="mode-card">
@@ -292,7 +293,7 @@
             </select>
           </div>
           <div id="race-loadout-wrap" class="race-field" hidden>
-            <label for="race-loadout-preset">Gauntlet Loadout (locked)</label>
+            <label for="race-loadout-preset">Gauntlet Loadout Preset</label>
             <select id="race-loadout-preset">
               <option value="standard" selected>Standard</option>
               <option value="balanced">Balanced</option>
@@ -304,6 +305,10 @@
               <option value="frost">Frost</option>
               <option value="ember">Ember</option>
             </select>
+          </div>
+          <div id="race-lock-wrap" class="race-field" hidden>
+            <label for="race-lock-loadout">Loadout</label>
+            <label class="race-check"><input type="checkbox" id="race-lock-loadout"> Lock loadout to the preset above</label>
           </div>
           <div id="race-level-count-wrap" class="race-field">
             <label for="race-level-count">Levels to Win</label>

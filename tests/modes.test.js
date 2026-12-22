@@ -360,15 +360,19 @@ test('roomLogic mode config is host-only and validated', () => {
   const room = createInitialRoom('HOST', 0);
   const host = joinRoomPlayer(room, { name: 'H', makeId }).player;
   const guest = joinRoomPlayer(room, { name: 'G', makeId }).player;
-  updateLobbyConfig(room, guest.id, { gameMode: 'gauntlet', budgetPct: 50 });
+  updateLobbyConfig(room, guest.id, { gameMode: 'gauntlet', budgetPct: 50, lockLoadout: true });
   assert.equal(room.config.gameMode, 'race');
+  assert.equal(room.config.lockLoadout, false, 'loadout starts unlocked');
   updateLobbyConfig(room, host.id, { gameMode: 'bogus', budgetPct: 33, loadoutPreset: 'bogus' });
   assert.equal(room.config.gameMode, 'race');
   assert.equal(room.config.budgetPct, 75);
-  updateLobbyConfig(room, host.id, { gameMode: 'gauntlet', budgetPct: 50, loadoutPreset: 'heavy' });
+  updateLobbyConfig(room, host.id, { gameMode: 'gauntlet', budgetPct: 50, loadoutPreset: 'heavy', lockLoadout: true });
   assert.equal(room.config.gameMode, 'gauntlet');
   assert.equal(room.config.budgetPct, 50);
   assert.equal(room.config.loadoutPreset, 'heavy');
+  assert.equal(room.config.lockLoadout, true);
+  updateLobbyConfig(room, host.id, { lockLoadout: false });
+  assert.equal(room.config.lockLoadout, false);
 });
 
 test('recordLevelCleared keeps race semantics when a mode room is used via the legacy wrapper', () => {

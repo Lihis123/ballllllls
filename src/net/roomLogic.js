@@ -45,6 +45,7 @@ export function createInitialRoom(roomCode, now = Date.now()) {
       seedRaw: '',
       budgetPct: 75,
       loadoutPreset: 'standard',
+      lockLoadout: false,
     },
     race: null,
     players: [],
@@ -253,6 +254,9 @@ export function updateLobbyConfig(room, playerId, patch = {}) {
     }
     if (patch.loadoutPreset !== undefined && LOADOUT_PRESET_IDS.includes(patch.loadoutPreset)) {
       room.config.loadoutPreset = patch.loadoutPreset;
+    }
+    if (patch.lockLoadout !== undefined) {
+      room.config.lockLoadout = Boolean(patch.lockLoadout);
     }
   }
 
