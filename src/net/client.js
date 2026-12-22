@@ -56,6 +56,7 @@ export class RaceClient {
     this.reconnectAttempts = 0;
     this.reconnectTimer = null;
     this.intentionalClose = false;
+    this.pendingReports = [];
   }
 
   getServerUrl() {
@@ -102,6 +103,7 @@ export class RaceClient {
 
     this.disconnect(false);
     this.intentionalClose = false;
+    this.pendingReports.length = 0;
     this.roomCode = code;
     this.lastName = sanitizePlayerName(name);
     this.reconnectToken = null;
@@ -201,6 +203,7 @@ export class RaceClient {
           sessionStorage.setItem(SESSION_KEY_PREFIX + msg.roomCode, msg.reconnectToken);
         } catch {}
         this.callbacks.onWelcome?.(msg.playerId, msg.roomCode);
+        this.flushPendingReports();
         break;
       case 'room_state':
         if (msg.room && Number.isFinite(msg.room.serverNow)) {
@@ -248,21 +251,38 @@ export class RaceClient {
     }
   }
 
+  sendReliable(msg) {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(msg));
+    } else if (this.roomCode && !this.intentionalClose) {
+      this.pendingReports.push(msg);
+    }
+  }
+
+  flushPendingReports() {
+    if (!this.pendingReports.length || this.ws?.readyState !== WebSocket.OPEN) return;
+    const queued = this.pendingReports.splice(0, this.pendingReports.length);
+    for (const msg of queued) {
+      this.ws.send(JSON.stringify(msg));
+    }
+  }
+
   updateLobby(patch) {
     if (patch.name !== undefined) this.lastName = sanitizePlayerName(patch.name);
     this.send({ type: 'update_lobby', ...patch });
   }
 
   startRace() {
+    this.pendingReports.length = 0;
     this.send({ type: 'start_race' });
   }
 
   reportLevelCleared({ stageIndex, score, attemptsDelta }) {
-    this.send({ type: 'level_cleared', stageIndex, score, attemptsDelta });
+    this.sendReliable({ type: 'level_cleared', stageIndex, score, attemptsDelta });
   }
 
   reportAttempt({ stageIndex, outcome, score, attemptsDelta }) {
-    this.send({ type: 'attempt_result', stageIndex, outcome, score, attemptsDelta });
+    this.sendReliable({ type: 'attempt_result', stageIndex, outcome, score, attemptsDelta });
   }
 
   submitForgeBoard(rows) {
@@ -274,10 +294,12 @@ export class RaceClient {
   }
 
   returnToLobby() {
+    this.pendingReports.length = 0;
     this.send({ type: 'return_to_lobby' });
   }
 
   leaveRoom() {
+    this.pendingReports.length = 0;
     if (this.isConnected()) {
       this.send({ type: 'leave' });
     }
@@ -295,6 +317,9 @@ export class RaceClient {
     if (this.ws) {
       try { this.ws.close(); } catch {}
       this.ws = null;
+    }
+    if (clearSession) {
+      this.pendingReports.length = 0;
     }
     if (clearSession && this.roomCode) {
       try {

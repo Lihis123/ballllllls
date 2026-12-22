@@ -40,24 +40,22 @@
 
   <!-- Game canvas -->
   <main id="stage">
+    <canvas id="stage-bg" aria-hidden="true"></canvas>
     <canvas id="game" aria-label="Game field. Drag to aim, then press LAUNCH."></canvas>
+    <div id="fps-hud" class="hidden" aria-hidden="true"></div>
     <div id="aim-banner" class="hidden">DRAG TO AIM — ONE BURST ONLY!</div>
     <div id="spectate-banner" class="hidden"><span id="spectate-label">SPECTATING</span><button id="btn-spectate-exit" type="button">✕ EXIT</button></div>
   </main>
 
-  <!-- Burst loadout (ball mix picker, aim phase only) -->
-  <div id="loadout" class="hidden">
+  <!-- Burst loadout (always displayed and open in-game) -->
+  <aside id="loadout" class="hidden" aria-label="Burst loadout">
     <div class="loadout-head">
-      <span class="loadout-title">🎱 BURST LOADOUT</span>
+      <span class="loadout-title">🎱 LOADOUT</span>
       <span id="loadout-budget" class="loadout-budget"></span>
-      <button id="btn-loadout-collapse" class="icon-btn small-btn" aria-label="Toggle loadout panel">▾</button>
+      <span class="loadout-hint">Pick up to 3 · auto-mixes 1→2→3</span>
     </div>
-    <div id="loadout-body">
-      <div id="loadout-presets" class="loadout-presets"></div>
-      <div id="loadout-rows" class="loadout-rows"></div>
-      <div class="loadout-note">Each level's burst is a point budget (Standard = 1pt). Your mix is saved and auto-trims to fit smaller bursts. The aim guide follows the FIRST ball in the queue.</div>
-    </div>
-  </div>
+    <div id="loadout-rows" class="loadout-rows"></div>
+  </aside>
 
   <!-- Aim / fire controls -->
   <footer id="controls" class="hidden">
@@ -92,6 +90,7 @@
         <button id="btn-how" class="big-btn small">HOW TO PLAY</button>
         <button id="btn-blocks" class="big-btn small">100 BLOCKS</button>
         <button id="btn-qr" class="big-btn small">QR CODE</button>
+        <button id="btn-settings" class="big-btn small">⚙ SETTINGS</button>
       </div>
       <div id="menu-progress" class="menu-progress"></div>
     </div>
@@ -114,7 +113,7 @@
         <h3>The one rule</h3>
         <p>You get <b>exactly one burst</b> per level. Aim with a drag (or the slider / arrow keys), watch the dotted aim guide, then hit <b>LAUNCH BURST</b>. Balls bounce off walls and blocks at direct angles. Destroy <b>every destructible block</b> — if one survives when the balls drain, the level fails.</p>
         <h3>Pick your balls</h3>
-        <p>Before firing, spend the burst budget in the <b>LOADOUT</b> panel: mix <b>Standard</b> balls with <b>Swarm</b> (tiny/fast), <b>Heavy</b> (3 damage), <b>Piercer</b> (through 3 blocks), <b>Explosive</b> tips, <b>Splitter</b> balls that birth extras, <b>Frost</b> chill (+2 damage taken) and <b>Ember</b> ignites. Costlier balls cost more points, so a burst of Heavies is a short, violent one. Nothing is mandatory — Standard-only is always legal, and points you don't spend are simply not fired.</p>
+        <p>Before firing, click up to <b>3 ball types</b> in the <b>LOADOUT</b> panel: mix <b>Standard</b> balls with <b>Swarm</b> (tiny/fast), <b>Heavy</b> (3 damage), <b>Piercer</b> (through 3 blocks), <b>Explosive</b> tips, <b>Splitter</b> balls that birth extras, <b>Frost</b> chill (+2 damage taken) and <b>Ember</b> ignites. Selected types automatically alternate in order (1, 2, 3, 1, 2, 3…) to fill the level's point budget — costlier types fire fewer balls, and Standard-only is always legal.</p>
         <h3>Chain the chaos</h3>
         <p><b>Explosives</b> chain-detonate. <b>Splitters</b> birth extra balls when destroyed. <b>Gates</b> clone or empower passing balls. <b>Portals</b> teleport balls to their twin. <b>Mirrors &amp; deflectors</b> redirect shots. <b>Key Blocks</b> unlock Locked blocks. Elemental blocks burn, poison and zap. Expense of thinking beats expense of balls.</p>
         <h3>Controls</h3>
@@ -198,7 +197,48 @@
       <div class="logo small-logo">PAUSED</div>
       <button id="btn-resume" class="big-btn primary">RESUME</button>
       <button id="btn-restart" class="big-btn">RESTART LEVEL</button>
+      <button id="btn-pause-settings" class="big-btn">⚙ SETTINGS</button>
       <button id="btn-quit" class="big-btn">QUIT TO MENU</button>
+    </div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section id="screen-settings" class="screen hidden">
+    <div class="panel list-panel settings-panel">
+      <div class="panel-head"><h2>Settings</h2><button id="btn-settings-close" type="button" class="icon-btn close-btn" aria-label="Close settings">✕</button></div>
+      <div class="setting-group">
+        <div class="setting-label">Graphics Set</div>
+        <div class="setting-hint">V2 is procedural (no image downloads) and runs cooler on mobile.</div>
+        <div class="seg-group" role="group" aria-label="Graphics Set">
+          <button type="button" class="seg-btn" data-setting="graphicsSet" data-value="classic">Classic (3D)</button>
+          <button type="button" class="seg-btn" data-setting="graphicsSet" data-value="v2">V2 (Glass Candy)</button>
+        </div>
+        <div class="settings-preview-wrap">
+          <canvas id="settings-preview" width="360" height="92" aria-label="Block graphics preview"></canvas>
+        </div>
+      </div>
+      <div class="setting-group">
+        <div class="setting-label">Performance Quality</div>
+        <div class="setting-hint">Auto steps resolution and effects down only if frame time spikes.</div>
+        <div class="seg-group" role="group" aria-label="Performance Quality">
+          <button type="button" class="seg-btn" data-setting="quality" data-value="auto">Auto</button>
+          <button type="button" class="seg-btn" data-setting="quality" data-value="high">High</button>
+          <button type="button" class="seg-btn" data-setting="quality" data-value="low">Battery Saver</button>
+        </div>
+      </div>
+      <div class="setting-group">
+        <div class="setting-label">Particles</div>
+        <div class="seg-group" role="group" aria-label="Particles">
+          <button type="button" class="seg-btn" data-setting="particles" data-value="normal">Normal</button>
+          <button type="button" class="seg-btn" data-setting="particles" data-value="reduced">Reduced</button>
+          <button type="button" class="seg-btn" data-setting="particles" data-value="off">Off</button>
+        </div>
+      </div>
+      <div class="setting-group setting-toggles">
+        <label class="setting-toggle"><input type="checkbox" id="opt-screenshake"> Screen shake on explosions</label>
+        <label class="setting-toggle"><input type="checkbox" id="opt-sound"> Sound effects &amp; music</label>
+        <label class="setting-toggle"><input type="checkbox" id="opt-showfps"> Show FPS &amp; frame-time overlay</label>
+      </div>
     </div>
   </section>
 

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   BALL_TYPES, BALL_MAP, ballTypeById, sanitizeAllocation, allocationCost,
   fillStandard, expandLoadout, PRESETS, presetAllocation,
+  MAX_LOADOUT_TYPES, sanitizeSelectedTypes, mixBallTypes,
 } from '../src/balls.js';
 import {
   createSimulation, launch, stepSimulation, simulate, damageBlock,
@@ -112,6 +113,40 @@ test('every preset spends the full budget at any sane budget size', () => {
   }
   assert.deepEqual(expandLoadout(12, presetAllocation('standard', 12)).counts, { standard: 12 });
   assert.equal(presetAllocation('bogus', 6).standard, 6, 'unknown preset = standard');
+});
+
+test('sanitizeSelectedTypes: defaults, deduplicates, preserves order, caps at 3, migrates legacy', () => {
+  assert.equal(MAX_LOADOUT_TYPES, 3);
+  for (const bad of [null, undefined, [], {}, 'nope', ['nope']]) {
+    assert.deepEqual(sanitizeSelectedTypes(bad), ['standard']);
+  }
+  assert.deepEqual(sanitizeSelectedTypes(['frost', 'heavy', 'ember', 'swarm']), ['frost', 'heavy', 'ember']);
+  assert.deepEqual(sanitizeSelectedTypes(['frost', 'frost', 'heavy', 'bogus']), ['frost', 'heavy']);
+  assert.deepEqual(sanitizeSelectedTypes('piercer'), ['piercer']);
+  assert.deepEqual(sanitizeSelectedTypes({ heavy: 2, frost: 1, ember: 3, swarm: 0 }), ['heavy', 'frost', 'ember']);
+});
+
+test('mixBallTypes: interleaves 1, 2, and 3 selected types in order to fill budget', () => {
+  assert.deepEqual(mixBallTypes(0, ['heavy']), []);
+  assert.deepEqual(mixBallTypes(10, ['heavy']), ['heavy', 'heavy', 'heavy']);
+  assert.deepEqual(mixBallTypes(6, ['frost', 'standard']), ['frost', 'standard', 'frost', 'standard']);
+  assert.deepEqual(
+    mixBallTypes(16, ['frost', 'heavy', 'ember']),
+    ['frost', 'heavy', 'ember', 'frost', 'heavy', 'ember', 'frost'],
+  );
+  assert.deepEqual(mixBallTypes(5, ['heavy', 'standard']), ['heavy', 'standard', 'standard']);
+  assert.deepEqual(mixBallTypes(2, ['heavy']), ['standard', 'standard']);
+});
+
+test('mixBallTypes engine integration: spawns selected types in order', () => {
+  const sim = createSimulation(lvl(['. . . . 1 . . . .'], 10), {
+    seed: 1,
+    loadout: mixBallTypes(10, ['frost', 'heavy']),
+  });
+  assert.equal(sim.spawnQueue[0], 'frost');
+  assert.equal(sim.spawnQueue[1], 'heavy');
+  assert.equal(sim.spawnQueue[2], 'frost');
+  assert.equal(sim.spawnQueue[3], 'heavy');
 });
 
 // ---------- engine integration ----------

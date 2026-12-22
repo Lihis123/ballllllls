@@ -25,6 +25,7 @@ import {
   forgeObjectiveMet,
   forgeRowsToLevel,
   forgeClearBonus,
+  resolveMidBurstRetry,
 } from '../src/modes.js';
 import { PRESETS } from '../src/balls.js';
 import { createSimulation, launch, stepSimulation, simulate, remainingTargets, remainingDestructible } from '../src/engine.js';
@@ -506,4 +507,43 @@ test('spectate replay parity: rebuilding from spawnQueue and stepping 1/60 is de
   assert.equal(spectator.score, streamer.score);
   assert.equal(spectator.destroyedCount, streamer.destroyedCount);
   assert.equal(spectator.time, streamer.time);
+});
+
+test('resolveMidBurstRetry handles gauntlet, endless, score-rush, forge-duel, and standard modes', () => {
+  // Gauntlet
+  assert.equal(resolveMidBurstRetry({ gameMode: 'gauntlet', phase: 'aim', lives: 3 }), 'reset');
+  assert.equal(resolveMidBurstRetry({ gameMode: 'gauntlet', phase: 'firing', lives: 3 }), 'forfeit-retry');
+  assert.equal(resolveMidBurstRetry({ gameMode: 'gauntlet', phase: 'done', simResult: 'fail', resultShown: false, lives: 2 }), 'forfeit-retry');
+  assert.equal(resolveMidBurstRetry({ gameMode: 'gauntlet', phase: 'firing', lives: 1 }), 'forfeit-end');
+  assert.equal(resolveMidBurstRetry({ gameMode: 'gauntlet', phase: 'done', simResult: 'fail', resultShown: false, lives: 1 }), 'forfeit-end');
+  assert.equal(resolveMidBurstRetry({ gameMode: 'gauntlet', phase: 'aim', lives: 0 }), 'blocked');
+  assert.equal(resolveMidBurstRetry({ gameMode: 'gauntlet', phase: 'firing', lives: 3, eliminated: true }), 'blocked');
+  // Post-result retry must not double-deduct a life
+  assert.equal(resolveMidBurstRetry({ gameMode: 'gauntlet', phase: 'done', simResult: 'fail', resultShown: true, lives: 2 }), 'reset');
+  assert.equal(resolveMidBurstRetry({ gameMode: 'gauntlet', phase: 'done', simResult: 'fail', resultShown: true, lives: 0 }), 'blocked');
+  assert.equal(resolveMidBurstRetry({ gameMode: 'gauntlet', phase: 'done', simResult: 'win', resultShown: true, lives: 3 }), 'blocked');
+  // Unresolved win during resultTimer delay must flush the win, never forfeit
+  assert.equal(resolveMidBurstRetry({ gameMode: 'gauntlet', phase: 'done', simResult: 'win', resultShown: false, lives: 1 }), 'flush-win');
+
+  // Endless / Endless Duel / Score Rush
+  for (const gameMode of ['endless', 'endless-duel', 'score-rush']) {
+    assert.equal(resolveMidBurstRetry({ gameMode, phase: 'aim' }), 'reset');
+    assert.equal(resolveMidBurstRetry({ gameMode, phase: 'firing' }), 'forfeit-end');
+    assert.equal(resolveMidBurstRetry({ gameMode, phase: 'done', simResult: 'fail', resultShown: false }), 'forfeit-end');
+    assert.equal(resolveMidBurstRetry({ gameMode, phase: 'done', simResult: 'fail', resultShown: true }), 'blocked');
+    assert.equal(resolveMidBurstRetry({ gameMode, phase: 'done', simResult: 'win', resultShown: false }), 'flush-win');
+  }
+
+  // Forge Duel
+  assert.equal(resolveMidBurstRetry({ gameMode: 'forge-duel', phase: 'firing', provingForge: true, stageAttempts: 0 }), 'reset-count-attempt');
+  assert.equal(resolveMidBurstRetry({ gameMode: 'forge-duel', phase: 'firing', provingForge: false, stageAttempts: 0 }), 'forfeit-retry');
+  assert.equal(resolveMidBurstRetry({ gameMode: 'forge-duel', phase: 'firing', provingForge: false, stageAttempts: 1 }), 'forfeit-retry');
+  assert.equal(resolveMidBurstRetry({ gameMode: 'forge-duel', phase: 'firing', provingForge: false, stageAttempts: 2 }), 'forfeit-end');
+  assert.equal(resolveMidBurstRetry({ gameMode: 'forge-duel', phase: 'done', simResult: 'fail', resultShown: true, provingForge: false, stageAttempts: 2 }), 'reset');
+  assert.equal(resolveMidBurstRetry({ gameMode: 'forge-duel', phase: 'done', simResult: 'fail', resultShown: true, provingForge: false, stageAttempts: 3 }), 'blocked');
+
+  // Campaign / Race / Target Hunt
+  assert.equal(resolveMidBurstRetry({ gameMode: 'campaign', phase: 'firing' }), 'reset');
+  assert.equal(resolveMidBurstRetry({ gameMode: 'race', phase: 'firing' }), 'reset-count-attempt');
+  assert.equal(resolveMidBurstRetry({ gameMode: 'target-hunt', phase: 'firing' }), 'reset-count-attempt');
 });

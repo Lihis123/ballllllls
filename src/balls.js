@@ -134,3 +134,50 @@ export function presetAllocation(id, budget) {
   const p = PRESETS.find(x => x.id === id) || PRESETS[0];
   return p.make(budget);
 }
+
+export const MAX_LOADOUT_TYPES = 3;
+
+// Normalize saved/user ball-type picks into 1..MAX_LOADOUT_TYPES unique valid IDs in order.
+// Accepts an array of IDs, a single ID string, or a legacy allocation object ({ heavy: 2 }).
+export function sanitizeSelectedTypes(input) {
+  const picked = [];
+  const add = id => {
+    if (picked.length >= MAX_LOADOUT_TYPES) return;
+    if (BALL_MAP[id] && !picked.includes(id)) picked.push(id);
+  };
+  if (Array.isArray(input)) {
+    for (const id of input) add(id);
+  } else if (typeof input === 'string') {
+    add(input);
+  } else if (input && typeof input === 'object') {
+    for (const def of BALL_TYPES) {
+      const n = Math.floor(input[def.id]);
+      if (Number.isFinite(n) && n > 0) add(def.id);
+    }
+  }
+  return picked.length ? picked : ['standard'];
+}
+
+// Interleave up to MAX_LOADOUT_TYPES selected types in exact pick order
+// (1,2,3,1,2,3... or 1,2,1,2...) until no selected type fits the remaining budget.
+// Falls back to all-Standard only when budget > 0 and nothing selected can be afforded once.
+export function mixBallTypes(budget, types) {
+  budget = saneBudget(budget);
+  if (budget <= 0) return [];
+  const picks = sanitizeSelectedTypes(types);
+  const queue = [];
+  let cost = 0, progressed = true;
+  while (progressed) {
+    progressed = false;
+    for (const id of picks) {
+      const def = BALL_MAP[id];
+      if (cost + def.cost <= budget) {
+        queue.push(id);
+        cost += def.cost;
+        progressed = true;
+      }
+    }
+  }
+  if (!queue.length) return Array(budget).fill('standard');
+  return queue;
+}

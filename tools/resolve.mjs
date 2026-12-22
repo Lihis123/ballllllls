@@ -1,5 +1,6 @@
 // Re-solve: sweep aim angles for every level through the real engine and
-// write the midpoint of the longest winning run into src/levels.js SOL map.
+// write the midpoint of the longest non-extreme winning run (|mid| < 48) into
+// src/levels.js SOL map (falling back to overall longest run).
 // Usage: node tools/resolve.mjs [from] [to] [step=2]   (defaults: all levels)
 import { readFileSync, writeFileSync } from 'node:fs';
 import { LEVELS } from '../src/levels.js';
@@ -21,12 +22,19 @@ for (const lvl of LEVELS.filter(l => l.id >= from && l.id <= to)) {
     if (rem < bestRem) { bestRem = rem; bestA = Math.round(a); }
   }
   if (!wins.length) { failures.push(lvl.id); console.log(`L${lvl.id} ${lvl.name}: NO WINNING ANGLE (best rem=${bestRem}@${bestA})`); continue; }
-  // longest consecutive run (diff == step)
-  let best = [wins[0]], cur = [wins[0]];
+  // Split into consecutive runs (diff == step)
+  const runs = [];
+  let cur = [wins[0]];
   for (let i = 1; i < wins.length; i++) {
-    if (wins[i] - wins[i - 1] === step) cur.push(wins[i]); else cur = [wins[i]];
-    if (cur.length > best.length) best = [...cur];
+    if (wins[i] - wins[i - 1] === step) cur.push(wins[i]);
+    else { runs.push(cur); cur = [wins[i]]; }
   }
+  runs.push(cur);
+  // Prefer longest run whose midpoint satisfies |mid| < 48
+  const nonExtRuns = runs.filter(r => Math.abs(r[Math.floor(r.length / 2)]) < 48);
+  const pool = nonExtRuns.length ? nonExtRuns : runs;
+  pool.sort((a, b) => b.length - a.length);
+  const best = pool[0];
   const mid = best[Math.floor(best.length / 2)];
   sol[lvl.id] = mid;
   console.log(`L${lvl.id} ${lvl.name}: wins=${wins.length} run=[${best[0]}..${best[best.length - 1]}] -> ${mid}`);

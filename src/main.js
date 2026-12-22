@@ -6,12 +6,13 @@ import {
   createSimulation, launch, stepSimulation, previewTrajectory, remainingDestructible, remainingTargets,
   FIELD_W, FIELD_H, CELL, GRID_TOP, BALL_R, SHOOTER, clamp, MAX_AIM_DEG,
 } from './engine.js';
-import { BALL_TYPES, BALL_MAP, sanitizeAllocation, allocationCost, fillStandard, presetAllocation, PRESETS } from './balls.js';
+import { getShape } from './shapes.js';
+import { BALL_TYPES, BALL_MAP, MAX_LOADOUT_TYPES, sanitizeSelectedTypes, mixBallTypes, presetAllocation } from './balls.js';
 import {
   SCORE_RUSH_CLEAR_BONUS, GAUNTLET_LIVES, GAUNTLET_DEFAULT_BUDGET_PCT,
   targetLevelFor, gauntletLevelFor, dailySeed, endlessSeedFor, buildSoloStages, scoreForStage,
   FORGE_COLS, FORGE_ROWS, FORGE_HP_BUDGET, FORGE_MAX_ATTEMPTS, FORGE_PALETTE, FORGE_OBJECTIVES,
-  emptyForgeRows, validateForgeBoard, forgeRowsToLevel,
+  emptyForgeRows, validateForgeBoard, forgeRowsToLevel, resolveMidBurstRetry,
 } from './modes.js';
 import { RaceClient, resolveRaceServerUrl } from './net/client.js';
 import {
@@ -33,9 +34,16 @@ import {
 } from './net/protocol.js';
 import { renderQrSvg } from './qr.js';
 import { playRaceFinishAnimation, closeRaceFinishDialog, wireRaceFinishDialog } from './raceFinishAnim.js';
+import { sanitizeGraphicsSettings, particleDensityScale, QualityGovernor } from './render/settings.js';
+import { ParticlePool, trailEmitChance } from './render/particles.js';
+import { rr, drawIcon, drawIconV2, hexLuminance } from './render/icons.js';
+import { RenderCache } from './render/cache.js';
+import { classicSkin } from './render/skins/classic.js';
+import { v2Skin } from './render/skins/v2.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('game'), ctx = canvas.getContext('2d');
+const bgCanvas = $('stage-bg'), bgCtx = bgCanvas.getContext('2d');
 
 // ---------------- storage ----------------
 const store = {
@@ -43,9 +51,42 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
 };
 const progress = Object.assign({ unlocked: 1, stars: {}, scores: {} }, store.get('bbb_progress', {}));
-const settings = Object.assign({ sound: true, speedIdx: 0, loadout: null, playerName: '' }, store.get('bbb_settings', {}));
-// Player's saved ball mix (allocation counts). Empty = all-Standard burst.
-let uiAllocation = sanitizeAllocation(settings.loadout);
+const savedSettings = store.get('bbb_settings', {});
+const settings = Object.assign(
+  { sound: true, speedIdx: 0, loadout: null, playerName: '' },
+  savedSettings,
+  sanitizeGraphicsSettings(savedSettings),
+);
+const fpsOverride = new URLSearchParams(location.search).get('fps') === '1';
+const governor = new QualityGovernor({ mode: settings.quality });
+const renderCache = new RenderCache();
+const particlePool = new ParticlePool();
+const ballTrails = new Map(); // ball.id -> Float32Array(8) ring of last 4 (x,y) for V2 ribbons
+let bgDirty = true, lastBgKey = '', pauseFrameRendered = false, settingsReturnTo = 'menu';
+let previewCache = { key: '', pts: [], info: {} };
+let fpsHudLastMs = 0, fpsEmaMs = 16.6, lastRenderDurMs = 0;
+
+function activeSkin() { return settings.graphicsSet === 'v2' ? v2Skin : classicSkin; }
+function effectiveParticleScale() {
+  return particleDensityScale(settings.particles) * governor.getProfile().particleScale;
+}
+let classicReloadTimer = 0;
+function onClassicAssetLoaded() {
+  if (classicReloadTimer) return;
+  classicReloadTimer = setTimeout(() => {
+    classicReloadTimer = 0;
+    if (settings.graphicsSet === 'classic') {
+      renderCache.clearTiles();
+      bgDirty = true;
+      pauseFrameRendered = false;
+      if (!$('screen-settings')?.classList.contains('hidden')) drawSettingsPreview();
+    }
+  }, 60);
+}
+// Only fetch Classic PNGs when Classic is selected (V2 downloads zero images).
+activeSkin().ensureAssets(onClassicAssetLoaded);
+// Player's saved ball types (1..MAX_LOADOUT_TYPES, in mix order).
+let uiSelectedTypes = sanitizeSelectedTypes(settings.loadout);
 const SPEEDS = [1, 2, 4];
 function saveProgress() { store.set('bbb_progress', progress); }
 function saveSettings() { store.set('bbb_settings', settings); }
@@ -158,16 +199,19 @@ const SampleBank = {
 };
 
 // ---------------- canvas / view ----------------
-let view = { scale: 1, ox: 0, oy: 0, w: 0, h: 0, bw: 0, bh: 0 };
+let view = { scale: 1, ox: 0, oy: 0, w: 0, h: 0, bw: 0, bh: 0, dpr: 1 };
 function resize() {
   const r = canvas.parentElement.getBoundingClientRect();
   if (r.width < 1 || r.height < 1) return;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const dpr = Math.min(window.devicePixelRatio || 1, governor.getProfile().dprCap);
   const bw = Math.max(1, Math.round(r.width * dpr));
   const bh = Math.max(1, Math.round(r.height * dpr));
   if (bw !== view.bw || bh !== view.bh || dpr !== view.dpr) {
     canvas.width = bw; canvas.height = bh;
+    bgCanvas.width = bw; bgCanvas.height = bh;
     view.bw = bw; view.bh = bh;
+    bgDirty = true;
+    pauseFrameRendered = false;
   }
   view.w = r.width; view.h = r.height; view.dpr = dpr;
   // Uniform scale, centred on both axes: the field always keeps its true
@@ -175,6 +219,14 @@ function resize() {
   view.scale = Math.min(r.width / FIELD_W, r.height / FIELD_H);
   view.ox = (r.width - FIELD_W * view.scale) / 2;
   view.oy = (r.height - FIELD_H * view.scale) / 2;
+}
+function ensureBackdrop(arena) {
+  const skin = activeSkin();
+  const key = `${skin.id}:${arena?.id || 'rect'}:${view.bw}x${view.bh}`;
+  if (!bgDirty && key === lastBgKey) return;
+  skin.paintBackdrop(bgCtx, view, arena);
+  lastBgKey = key;
+  bgDirty = false;
 }
 window.addEventListener('resize', resize);
 // #stage also changes size whenever HUD/loadout/controls/race-bar toggle —
@@ -186,44 +238,19 @@ const toLogical = (clientX, clientY) => {
   return { x: (clientX - r.left - view.ox) / view.scale, y: (clientY - r.top - view.oy) / view.scale };
 };
 
-const bgImg = new Image();
-bgImg.src = 'assets/bg-nebula.png';
-
-// Blender-rendered tile sprites (tools/blender_blocks.py): beveled slabs with
-// lit top faces. FRONT_RECT = front-face bounds in the 288px sprite, so the
-// sprite maps exactly onto the logical tile rect (icon/badges overlay here).
-const SPRITE_RES = 288;
-const SPRITE_FRONT = { x0: 52, y0: 86, x1: 236, y1: 273 };
-const blockSprites = {};
-for (let id = 1; id <= 100; id++) {
-  if (id >= 41 && id <= 60) continue; // portals/gates: animated vector draws
-  const img = new Image();
-  img.src = `assets/blocks/block-${String(id).padStart(3, '0')}.png`;
-  blockSprites[id] = img;
-}
-// Blender-rendered shooter turret (tools/blender_shooter.py), points up-screen.
-const shooterImg = new Image();
-shooterImg.src = 'assets/shooter.png';
-// AssetGen-generated sprites: fiery orb projectile + cartoon explosion flash.
-const orbImg = new Image(); orbImg.src = 'assets/orb-ball.png';
-const explosionImg = new Image(); explosionImg.src = 'assets/explosion.png';
 let flashes = []; // {x,y,life,maxLife,rot,size} explosion sprite flashes
 const SHOOTER_PIVOT = { x: 256, y: 268 };
 const SHOOTER_RES = 512;
-const stars = Array.from({ length: 110 }, () => ({
+const stars = Array.from({ length: 90 }, () => ({
   x: Math.random() * FIELD_W, y: Math.random() * FIELD_H,
-  r: Math.random() * 1.8 + 0.4, p: Math.random() * Math.PI * 2,
+  r: Math.random() * 1.8 + 0.5, p: Math.random() * Math.PI * 2,
 }));
 
 // ---------------- effects ----------------
-let particles = [], rings = [], floaters = [], zapLines = [];
+let rings = [], floaters = [], zapLines = [];
 let shake = 0, recoil = 0;
 function burstFx(x, y, color, n = 12, speed = 260, life = 0.55, size = 4) {
-  for (let i = 0; i < n; i++) {
-    const a = Math.random() * Math.PI * 2, sp = speed * (0.3 + Math.random() * 0.7);
-    particles.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: life * (0.5 + Math.random() * 0.8), maxLife: life, color, size: size * (0.5 + Math.random()) });
-  }
-  if (particles.length > 900) particles.splice(0, particles.length - 900);
+  particlePool.burst(x, y, color, n, speed, life, size, effectiveParticleScale());
 }
 function ringFx(x, y, r, color, life = 0.45) { rings.push({ x, y, r, life, maxLife: life, color }); }
 function floatFx(x, y, text, color = '#ffd23f', size = 22) { floaters.push({ x, y, text, color, size, life: 1.15 }); }
@@ -281,6 +308,7 @@ function processEvents(evs) {
       case 'rainbow': floatFx(e.x, e.y - 24, e.mode.toUpperCase(), '#f0b8ff', 16); break;
       case 'regen': burstFx(e.x, e.y, '#8affc1', 3, 80, 0.5, 3); break;
       case 'bounce': break;
+      case 'wallBounce': sparks(e.x, e.y, '#8ce8ff', 3); break;
       case 'deflectHit': sparks(e.x, e.y, '#ffd8a8', 3); break;
       case 'launch': AudioSys.launchSnd(); break;
     }
@@ -426,7 +454,8 @@ function buildSpectatorSim(ctx) {
   simAccum = 0;
   spectateTargetSpeed = ctx.speed || 1;
   aimAngle = ctx.launched ? (ctx.launchAngle || 0) : (ctx.aimAngle || 0);
-  particles = []; rings = []; floaters = []; zapLines = []; flashes = []; shake = 0;
+  particlePool.clear(); ballTrails.clear(); rings = []; floaters = []; zapLines = []; flashes = []; shake = 0;
+  previewCache.key = ''; bgDirty = true; pauseFrameRendered = false;
   levelStartAt = performance.now();
   spectateDoneTold = false;
   if (ctx.launched) {
@@ -592,12 +621,22 @@ function modeHudSuffix() {
   if (gm === 'forge-duel') return provingForge ? ' · Prove your board!' : '';
   return '';
 }
+function refreshModeHud() {
+  if (!currentLevel || spectating) return;
+  $('hud-sub').textContent = (currentLevel.sub || '') + modeHudSuffix();
+}
 
 let levelStartAt = 0;
 function resetSim(level, announce = false) {
-  sim = createSimulation(level, { seed: 1, allocation: lockedAllocationFor(level) || uiAllocation });
+  const locked = lockedAllocationFor(level);
+  sim = createSimulation(level, {
+    seed: 1,
+    loadout: locked ? null : mixBallTypes(level.burst, uiSelectedTypes),
+    allocation: locked || null,
+  });
   aimAngle = 0; resultShown = false; resultTimer = -1; paused = false; simAccum = 0;
-  particles = []; rings = []; floaters = []; zapLines = []; flashes = []; shake = 0;
+  particlePool.clear(); ballTrails.clear(); rings = []; floaters = []; zapLines = []; flashes = []; shake = 0;
+  previewCache.key = ''; bgDirty = true; pauseFrameRendered = false;
   levelStartAt = performance.now();
   if (announce) {
     floatFx(FIELD_W / 2, 402, (level.name || '').toUpperCase(), '#ffffff', 30);
@@ -605,6 +644,7 @@ function resetSim(level, announce = false) {
   }
   syncAimUI();
   refreshLoadoutUI();
+  refreshModeHud();
   streamSpectateAttempt(level);
 }
 function startLevel(level, m = 'campaign') {
@@ -639,13 +679,13 @@ function startLevel(level, m = 'campaign') {
 function showGameUI(on) {
   $('hud').classList.toggle('hidden', !on);
   $('controls').classList.toggle('hidden', !on || spectating);
-  $('loadout').classList.toggle('hidden', !on || spectating);
+  $('loadout').classList.toggle('hidden', !on);
   $('race-bar').classList.toggle('hidden', !(on && mode === 'race' && raceRoom));
   if (!on || spectating) $('aim-banner').classList.add('hidden');
   resize(); // stage size just changed — refit the field in the same frame
 }
 function hideScreens() {
-  for (const id of ['screen-menu', 'screen-modes', 'screen-forge', 'screen-levels', 'screen-how', 'screen-blocks', 'screen-pause', 'screen-result'])
+  for (const id of ['screen-menu', 'screen-modes', 'screen-forge', 'screen-levels', 'screen-how', 'screen-blocks', 'screen-pause', 'screen-settings', 'screen-result'])
     $(id).classList.add('hidden');
 }
 function openScreen(id) {
@@ -664,75 +704,67 @@ function setAim(deg) {
 }
 function syncAimUI() { setAim(aimAngle); }
 
-// ---------------- burst loadout (ball mix picker) ----------------
+// ---------------- burst loadout (max-3 type picker) ----------------
 let loadoutBuilt = false;
-function currentBudget() { return sim ? sim.burstBudget : (currentLevel ? currentLevel.burst : 0); }
-function effectiveAllocation() {
-  const clean = sanitizeAllocation(uiAllocation);
-  return allocationCost(clean) > 0 ? clean : { standard: currentBudget() };
+function activeLoadoutTypes() {
+  if (spectating || !!lockedAllocationFor(currentLevel)) {
+    const seen = [];
+    for (const id of sim?.spawnQueue || []) if (!seen.includes(id)) seen.push(id);
+    return seen;
+  }
+  return uiSelectedTypes;
 }
-function applyAllocation(alloc) {
+function applySelectedTypes(types) {
   if (spectating) return;
-  if (!currentLevel || (sim && sim.phase === 'firing')) return;
+  if (!currentLevel || (sim && sim.phase !== 'aim')) return;
   if (lockedAllocationFor(currentLevel)) return; // Gauntlet locks the loadout
-  uiAllocation = sanitizeAllocation(alloc);
-  settings.loadout = uiAllocation; saveSettings();
+  uiSelectedTypes = sanitizeSelectedTypes(types);
+  settings.loadout = uiSelectedTypes; saveSettings();
   const a = aimAngle;
   resetSim(currentLevel);
   setAim(a);
 }
-function adjustBall(id, dir) {
-  if (!sim || sim.phase !== 'aim') return;
-  const def = BALL_MAP[id];
-  const alloc = effectiveAllocation();
-  if (dir > 0 && allocationCost(alloc) + def.cost > currentBudget()) return;
-  alloc[id] = Math.max(0, (alloc[id] || 0) + dir);
-  if (!alloc[id]) delete alloc[id];
-  applyAllocation(alloc);
+function toggleBallType(id) {
+  if (spectating || !sim || sim.phase !== 'aim' || lockedAllocationFor(currentLevel) || !BALL_MAP[id]) return;
+  const idx = uiSelectedTypes.indexOf(id);
+  if (idx >= 0) {
+    if (uiSelectedTypes.length === 1) {
+      if (id === 'standard') return;
+      applySelectedTypes(['standard']);
+    } else {
+      applySelectedTypes(uiSelectedTypes.filter(x => x !== id));
+    }
+    return;
+  }
+  if (uiSelectedTypes.length >= MAX_LOADOUT_TYPES) return;
+  if (BALL_MAP[id].cost > sim.burstBudget) return;
+  applySelectedTypes([...uiSelectedTypes, id]);
 }
 function refreshLoadoutUI() {
   if (!loadoutBuilt || !sim) return;
-  const counts = sim.loadout.counts;
   const locked = spectating || !!lockedAllocationFor(currentLevel);
-  const canSpend = allocationCost(effectiveAllocation());
+  const selected = activeLoadoutTypes();
+  const atLimit = !locked && selected.length >= MAX_LOADOUT_TYPES;
   $('loadout-rows').innerHTML = BALL_TYPES.map(def => {
-    const n = counts[def.id] || 0;
-    const canPlus = !locked && sim.phase === 'aim' && canSpend + def.cost <= sim.burstBudget;
-    return `<div class="ball-row">`
+    const order = selected.indexOf(def.id) + 1;
+    const isSel = order > 0;
+    const unaffordable = !isSel && def.cost > sim.burstBudget;
+    const disabled = locked || (!isSel && (atLimit || unaffordable));
+    const tip = `${def.name} (${def.cost}pt) — ${def.desc}`;
+    return `<button type="button" class="ball-card${isSel ? ' selected' : ''}" data-ball="${def.id}" aria-pressed="${isSel}" title="${tip}" style="--ball-color:${def.color}" ${disabled ? 'disabled' : ''}>`
       + `<span class="ball-dot" style="background:${def.color};color:${def.color}"></span>`
-      + `<div class="ball-meta"><div class="ball-name">${def.name} <span class="ball-cost">×${def.cost}pt</span></div>`
-      + `<div class="ball-desc">${def.desc}</div></div>`
-      + `<div class="stepper"><button class="step-btn" data-ball="${def.id}" data-dir="-1" ${locked || n <= 0 ? 'disabled' : ''} aria-label="Fewer ${def.name}">−</button>`
-      + `<span class="ball-count">${n}</span>`
-      + `<button class="step-btn" data-ball="${def.id}" data-dir="1" ${canPlus ? '' : 'disabled'} aria-label="More ${def.name}">+</button></div></div>`;
+      + `<span class="ball-name">${def.name}</span>`
+      + `<span class="ball-cost">${def.cost}p</span>`
+      + (isSel ? `<span class="ball-order" aria-hidden="true">${order}</span>` : '')
+      + `</button>`;
   }).join('');
 }
 function buildLoadoutUI() {
   if (loadoutBuilt) return;
-  const presets = $('loadout-presets');
-  for (const p of PRESETS) {
-    const btn = document.createElement('button');
-    btn.className = 'preset-btn'; btn.textContent = p.label;
-    btn.addEventListener('click', () => { AudioSys.ensure(); applyAllocation(presetAllocation(p.id, currentBudget())); });
-    presets.appendChild(btn);
-  }
-  const fill = document.createElement('button');
-  fill.className = 'preset-btn'; fill.textContent = 'Fill Standard';
-  fill.addEventListener('click', () => { AudioSys.ensure(); applyAllocation(fillStandard(effectiveAllocation(), currentBudget())); });
-  presets.appendChild(fill);
   $('loadout-rows').addEventListener('click', e => {
     const b = e.target.closest('[data-ball]');
-    if (b) { AudioSys.ensure(); adjustBall(b.dataset.ball, +b.dataset.dir); }
+    if (b && !b.disabled) { AudioSys.ensure(); toggleBallType(b.dataset.ball); }
   });
-  $('btn-loadout-collapse').addEventListener('click', e => {
-    const body = $('loadout-body');
-    body.classList.toggle('hidden');
-    e.currentTarget.textContent = body.classList.contains('hidden') ? '▸' : '▾';
-  });
-  // Collapsed by default so the field keeps its full height; the header
-  // (budget summary + toggle) stays visible during the aim phase.
-  $('loadout-body').classList.add('hidden');
-  $('btn-loadout-collapse').textContent = '▸';
   loadoutBuilt = true;
   refreshLoadoutUI();
 }
@@ -769,12 +801,85 @@ function launchSim() {
 }
 $('btn-launch').addEventListener('click', launchSim);
 function retryCurrentLevel() {
-  if (spectating) return;
-  if (!currentLevel) return;
-  if (mode === 'race' && activeGameMode() === 'race' && sim && (sim.phase === 'firing' || sim.phase === 'done')) {
-    raceStageAttempts += 1; // legacy race counting; new modes count at result time
+  if (spectating || !currentLevel) return;
+  const gm = activeGameMode();
+  const isMP = mode === 'race';
+  const me = isMP ? raceRoom?.players?.find(p => p.id === raceClient.playerId) : null;
+  const lives = isMP ? (mpModeState?.lives ?? GAUNTLET_LIVES) : (soloSession?.lives ?? GAUNTLET_LIVES);
+  const action = resolveMidBurstRetry({
+    gameMode: gm,
+    phase: sim?.phase || 'aim',
+    simResult: sim?.result || null,
+    resultShown,
+    lives,
+    stageAttempts: raceStageAttempts,
+    provingForge,
+    eliminated: Boolean(me?.eliminated),
+  });
+  if (action === 'blocked') return;
+  if (action === 'flush-win') {
+    resultTimer = -1;
+    showResult();
+    return;
   }
-  resetSim(currentLevel, true);
+  if (action === 'reset') {
+    resetSim(currentLevel, true);
+    return;
+  }
+  if (action === 'reset-count-attempt') {
+    if (gm === 'race') {
+      raceStageAttempts += 1;
+    } else if (gm === 'target-hunt' && isMP) {
+      const stageScore = scoreForStage(sim.score, false, gm);
+      raceStageAttempts += 1;
+      raceClient.reportAttempt({ stageIndex: raceStageIndex, outcome: 'failed', score: stageScore, attemptsDelta: 1 });
+      if (mpModeState) mpModeState.score += stageScore;
+      updateRaceBar();
+    } else if (gm === 'forge-duel' && provingForge) {
+      forgeProveAttempts += 1;
+    }
+    resetSim(currentLevel, true);
+    return;
+  }
+  if (action === 'forfeit-retry') {
+    const stageScore = scoreForStage(sim.score, false, gm);
+    if (gm === 'gauntlet') {
+      const livesLeft = Math.max(0, lives - 1);
+      if (isMP) {
+        raceStageAttempts += 1;
+        raceClient.reportAttempt({ stageIndex: raceStageIndex, outcome: 'failed', score: stageScore, attemptsDelta: 1 });
+        if (mpModeState) { mpModeState.score += stageScore; mpModeState.lives = livesLeft; }
+      } else if (soloSession) {
+        soloSession.score += stageScore;
+        soloSession.lives = livesLeft;
+      }
+      resetSim(currentLevel, true);
+      if (isMP) updateRaceBar();
+      AudioSys.failSnd();
+      floatFx(FIELD_W / 2, 340, `BURST FORFEITED · ♥ ${livesLeft} LEFT`, '#ff5c7a', 20);
+      return;
+    }
+    if (gm === 'forge-duel') {
+      raceStageAttempts += 1;
+      raceClient.reportAttempt({ stageIndex: raceStageIndex, outcome: 'failed', score: stageScore, attemptsDelta: 1 });
+      if (mpModeState) mpModeState.score += stageScore;
+      resetSim(currentLevel, true);
+      updateRaceBar();
+      AudioSys.failSnd();
+      floatFx(FIELD_W / 2, 340, `BURST FORFEITED (${raceStageAttempts}/${FORGE_MAX_ATTEMPTS})`, '#ff5c7a', 20);
+      return;
+    }
+  }
+  if (action === 'forfeit-end') {
+    if (sim) {
+      sim.phase = 'done';
+      sim.result = 'fail';
+      sim.balls.length = 0;
+      if (sim.spawnQueue) sim.spawnQueue.length = 0;
+    }
+    resultTimer = -1;
+    showResult();
+  }
 }
 $('btn-retry').addEventListener('click', retryCurrentLevel);
 window.addEventListener('keydown', e => {
@@ -811,6 +916,7 @@ function refreshMenuProgress() {
   $('btn-sound').textContent = settings.sound ? '♪' : '✕';
   $('btn-sound').classList.toggle('off', !settings.sound);
   $('btn-speed').textContent = `${SPEEDS[settings.speedIdx]}×`;
+  $('fps-hud').classList.toggle('hidden', !(settings.showFps || fpsOverride));
 }
 function leaveToMenuOrEditor() {
   if (provingForge) openForgeEditor();
@@ -843,6 +949,9 @@ document.querySelectorAll('.solo-mode-btn').forEach(b => {
 });
 $('btn-how').addEventListener('click', () => openScreen('screen-how'));
 $('btn-blocks').addEventListener('click', () => { buildEncyclopedia(); openScreen('screen-blocks'); });
+$('btn-settings').addEventListener('click', () => { AudioSys.ensure(); openSettings('menu'); });
+$('btn-pause-settings').addEventListener('click', () => { AudioSys.ensure(); openSettings('pause'); });
+$('btn-settings-close').addEventListener('click', closeSettings);
 document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => {
   if (screen === 'game') openScreen(null); else gotoMenu();
 }));
@@ -852,9 +961,92 @@ $('btn-resume').addEventListener('click', resumeGame);
 $('btn-restart').addEventListener('click', () => { hideScreens(); paused = false; retryCurrentLevel(); });
 $('btn-quit').addEventListener('click', leaveToMenuOrEditor);
 $('btn-sound').addEventListener('click', () => {
-  settings.sound = !settings.sound; saveSettings(); refreshMenuProgress();
+  settings.sound = !settings.sound; saveSettings(); refreshMenuProgress(); syncSettingsUI();
   if (settings.sound) { AudioSys.ensure(); SampleBank.startMusic(); AudioSys.tone(880, 0.1, 'triangle', 0.2); }
   else SampleBank.stopMusic();
+});
+
+// ---------------- settings UI ----------------
+function drawSettingsPreview() {
+  const cvs = $('settings-preview');
+  if (!cvs) return;
+  const c = cvs.getContext('2d');
+  c.clearRect(0, 0, cvs.width, cvs.height);
+  const sampleIds = [4, 13, 22, 8]; // Brick, TNT Barrel, Splitter II, Diamond
+  const size = 68;
+  const gap = 16;
+  const startX = Math.round((cvs.width - (sampleIds.length * size + (sampleIds.length - 1) * gap)) / 2);
+  sampleIds.forEach((id, i) => {
+    const def = BLOCK_MAP[id];
+    if (!def) return;
+    drawBlockShape(c, def, startX + i * (size + gap), Math.round((cvs.height - size) / 2), size, size, {
+      time: 0.8, hp: def.hp, maxHp: def.hp, shield: 0, seed: def.id,
+    });
+  });
+}
+function syncSettingsUI() {
+  document.querySelectorAll('[data-setting]').forEach(btn => {
+    const k = btn.dataset.setting;
+    btn.classList.toggle('active', settings[k] === btn.dataset.value);
+    btn.setAttribute('aria-pressed', String(settings[k] === btn.dataset.value));
+  });
+  const shakeEl = $('opt-screenshake');
+  if (shakeEl) shakeEl.checked = Boolean(settings.screenshake);
+  const soundEl = $('opt-sound');
+  if (soundEl) soundEl.checked = Boolean(settings.sound);
+  const fpsEl = $('opt-showfps');
+  if (fpsEl) fpsEl.checked = Boolean(settings.showFps);
+  $('fps-hud').classList.toggle('hidden', !(settings.showFps || fpsOverride));
+}
+function applyGraphicsChange() {
+  saveSettings();
+  governor.setMode(settings.quality);
+  activeSkin().ensureAssets(onClassicAssetLoaded);
+  renderCache.clearTiles();
+  ballTrails.clear();
+  bgDirty = true;
+  pauseFrameRendered = false;
+  resize();
+  syncSettingsUI();
+  drawSettingsPreview();
+  if (screen === 'game' && sim) render(performance.now());
+}
+function openSettings(from = 'menu') {
+  settingsReturnTo = from;
+  syncSettingsUI();
+  drawSettingsPreview();
+  openScreen('screen-settings');
+}
+function closeSettings() {
+  if (settingsReturnTo === 'pause' && screen === 'game') openScreen('screen-pause');
+  else if (screen === 'game') openScreen(null);
+  else openScreen('screen-menu');
+}
+document.querySelectorAll('[data-setting]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    AudioSys.ensure();
+    const key = btn.dataset.setting;
+    const val = btn.dataset.value;
+    settings[key] = val;
+    if (key === 'particles' && val === 'off') particlePool.clear();
+    applyGraphicsChange();
+  });
+});
+$('opt-screenshake')?.addEventListener('change', e => {
+  settings.screenshake = e.target.checked;
+  saveSettings();
+});
+$('opt-sound')?.addEventListener('change', e => {
+  settings.sound = e.target.checked;
+  saveSettings();
+  refreshMenuProgress();
+  if (settings.sound) { AudioSys.ensure(); SampleBank.startMusic(); }
+  else SampleBank.stopMusic();
+});
+$('opt-showfps')?.addEventListener('change', e => {
+  settings.showFps = e.target.checked;
+  saveSettings();
+  syncSettingsUI();
 });
 $('btn-speed').addEventListener('click', () => {
   if (spectating) return;
@@ -872,12 +1064,13 @@ $('btn-result-spectate').addEventListener('click', () => {
 function pauseGame() {
   if (screen !== 'game' || !sim || sim.phase === 'done') return;
   paused = mode !== 'race';
+  pauseFrameRendered = false;
   const pausePanel = $('screen-pause');
   pausePanel.querySelector('.logo').textContent = provingForge ? 'PROVING BOARD' : mode === 'race' ? 'RACE MENU (CLOCK LIVE)' : 'PAUSED';
   $('btn-quit').textContent = provingForge ? 'BACK TO FORGE' : mode === 'race' ? 'LEAVE RACE ROOM' : 'QUIT TO MENU';
   openScreen('screen-pause');
 }
-function resumeGame() { paused = false; hideScreens(); }
+function resumeGame() { paused = false; pauseFrameRendered = false; hideScreens(); }
 document.addEventListener('visibilitychange', () => {
   if (mode !== 'race' && document.hidden && screen === 'game' && sim && sim.phase === 'firing') pauseGame();
 });
@@ -1169,6 +1362,7 @@ function showModeResult(gm, win) {
   }
 
   $('result-score').textContent = `${stageScore.toLocaleString()} pts` + (sim.bestCombo > 1 ? ` · best combo ×${sim.bestCombo}` : '');
+  refreshModeHud();
   openScreen('screen-result');
   if (isMP) updateRaceBar();
   if (!$('btn-result-spectate').classList.contains('hidden')) $('btn-result-spectate').focus();
@@ -1304,236 +1498,150 @@ function buildLevelGrid() {
 }
 // (lock glyph replaced below at runtime build — keep DOM text-only safe)
 
-// ---------------- block icons (procedural vector art) ----------------
-function rr(c, x, y, w, h, r) {
-  c.beginPath();
-  c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r);
-  c.arcTo(x, y + h, x, y, r); c.arcTo(x, y + w, x + w, y, r); c.closePath();
-}
-function poly(c, pts) { c.beginPath(); c.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < pts.length; i++) c.lineTo(pts[i][0], pts[i][1]); c.closePath(); }
-function star5(c, rOuter, rInner) {
-  c.beginPath();
-  for (let i = 0; i < 10; i++) {
-    const r = i % 2 ? rInner : rOuter, a = -Math.PI / 2 + (i * Math.PI) / 5;
-    const x = Math.cos(a) * r, y = Math.sin(a) * r;
-    i ? c.lineTo(x, y) : c.moveTo(x, y);
-  }
-  c.closePath();
-}
-// Icon painter: thin halo pass under a crisp ink pass (light ink on dark
-// tiles, dark ink on light tiles) — no blobby double-stroke.
-function drawIcon(c, icon, s, time = 0, seed = 0, lightInk = false) {
-  const halo = lightInk ? 'rgba(16,6,36,0.55)' : 'rgba(255,255,255,0.85)';
-  const ink = lightInk ? 'rgba(255,255,255,0.95)' : 'rgba(26,12,48,0.82)';
-  const P = (fn, fill = false) => {
-    for (const [style, lw] of [[halo, s * 0.23], [ink, s * 0.15]]) {
-      c.strokeStyle = style; c.fillStyle = style; c.lineWidth = lw; c.lineJoin = 'round'; c.lineCap = 'round';
-      c.beginPath(); fn(); c.stroke();
-      if (fill) c.fill();
-    }
-  };
-  const line = (x1, y1, x2, y2) => P(() => { c.moveTo(x1 * s, y1 * s); c.lineTo(x2 * s, y2 * s); });
-  const circle = (r, fill = false) => P(() => c.arc(0, 0, r * s, 0, Math.PI * 2), fill);
-  const arrow = (deg, len = 0.62) => {
-    const a = (deg * Math.PI) / 180, dx = Math.sin(a), dy = -Math.cos(a);
-    P(() => {
-      c.moveTo(-dx * len * 0.5 * s, -dy * len * 0.5 * s); c.lineTo(dx * len * 0.5 * s, dy * len * 0.5 * s);
-      const px = -dy, py = dx;
-      c.moveTo(dx * len * 0.5 * s, dy * len * 0.5 * s);
-      c.lineTo((dx * len * 0.5 - px * 0.22) * s, (dy * len * 0.5 - py * 0.22) * s);
-      c.moveTo(dx * len * 0.5 * s, dy * len * 0.5 * s);
-      c.lineTo((dx * len * 0.5 + px * 0.22) * s, (dy * len * 0.5 + py * 0.22) * s);
-    });
-  };
-  switch (icon) {
-    case 'shard': P(() => { poly(c, [[-0.5, 0.35], [-0.1, -0.55], [0.3, 0.2], [0.55, -0.3], [0.5, 0.45]].map(p => [p[0] * s, p[1] * s])); }, true); break;
-    case 'grid': [-0.26, 0.26].forEach(x => [-0.26, 0.26].forEach(y => P(() => rr(c, (x - 0.2) * s, (y - 0.2) * s, 0.4 * s, 0.4 * s, 0.08 * s)))); break;
-    case 'wood': P(() => rr(c, -0.55 * s, -0.4 * s, 1.1 * s, 0.8 * s, 0.12 * s)); line(-0.55, -0.05, 0.55, -0.05); line(-0.2, -0.4, -0.15, -0.05); line(0.25, -0.05, 0.2, -0.4); break;
-    case 'brick': P(() => rr(c, -0.55 * s, -0.42 * s, 1.1 * s, 0.84 * s, 0.08 * s)); line(-0.55, 0, 0.55, 0); line(-0.18, -0.42, -0.18, 0); line(0.18, 0, 0.18, 0.42); break;
-    case 'stone': case 'obsidian': case 'titan':
-      P(() => { poly(c, [[-0.55, 0.3], [-0.35, -0.4], [0.25, -0.5], [0.55, 0.05], [0.35, 0.45]].map(p => [p[0] * s, p[1] * s])); });
-      line(-0.35, -0.4, -0.05, 0.05); line(-0.05, 0.05, 0.35, 0.45); line(-0.05, 0.05, 0.55, 0.05); break;
-    case 'iron': case 'steel': P(() => rr(c, -0.5 * s, -0.5 * s, s, s, 0.14 * s)); line(-0.5, -0.16, 0.5, -0.16); line(-0.5, 0.18, 0.5, 0.18); circle(0.13); break;
-    case 'diamond': case 'gem':
-      P(() => { poly(c, [[-0.55, -0.15], [-0.2, -0.5], [0.2, -0.5], [0.55, -0.15], [0, 0.55]].map(p => [p[0] * s, p[1] * s])); }, true);
-      line(-0.55, -0.15, 0.55, -0.15); line(-0.2, -0.5, 0, -0.15); line(0.2, -0.5, 0, -0.15); line(0, -0.15, 0, 0.55); break;
-    case 'bomb': circle(0.42); P(() => { c.moveTo(0.1 * s, -0.42 * s); c.quadraticCurveTo(0.3 * s, -0.62 * s, 0.48 * s, -0.55 * s); }); line(0.55, -0.62, 0.68, -0.5); line(0.62, -0.7, 0.68, -0.5); break;
-    case 'tnt': P(() => rr(c, -0.45 * s, -0.5 * s, 0.9 * s, s, 0.08 * s), true); P(() => rr(c, -0.45 * s, -0.5 * s, 0.9 * s, s, 0.08 * s)); line(-0.45, -0.18, 0.45, -0.18); line(-0.45, 0.18, 0.45, 0.18); break;
-    case 'cluster': circle(0.34); circle(0.13); [[-0.55, -0.4], [0.55, -0.35], [-0.5, 0.45], [0.52, 0.42]].forEach(([x, y]) => P(() => { c.arc(x * s, y * s, 0.14 * s, 0, Math.PI * 2); }, true)); break;
-    case 'rocket': P(() => { c.moveTo(0, -0.6 * s); c.quadraticCurveTo(0.32 * s, -0.2 * s, 0.26 * s, 0.35 * s); c.lineTo(-0.26 * s, 0.35 * s); c.quadraticCurveTo(-0.32 * s, -0.2 * s, 0, -0.6 * s); }); line(-0.26, 0.35, -0.5, 0.6); line(0.26, 0.35, 0.5, 0.6); circle(0.13); break;
-    case 'mortar': P(() => rr(c, -0.18 * s, -0.55 * s, 0.36 * s, 0.75 * s, 0.06 * s)); line(-0.45, 0.2, 0.45, 0.2); line(-0.45, 0.45, 0.45, 0.45); break;
-    case 'nova': P(() => star5(c, 0.62 * s, 0.3 * s), true); break;
-    case 'quake': P(() => { c.moveTo(-0.6 * s, -0.3 * s); c.lineTo(-0.25 * s, 0.05 * s); c.lineTo(-0.05 * s, -0.15 * s); c.lineTo(0.15 * s, 0.2 * s); c.lineTo(0.35 * s, -0.1 * s); c.lineTo(0.6 * s, 0.25 * s); }); break;
-    case 'singularity': circle(0.3, true); P(() => c.arc(0, 0, 0.52 * s, time * 2, time * 2 + 4.2)); break;
-    case 'split': circle(0.15, true); arrow(-40, 0.55); arrow(0, 0.6); arrow(40, 0.55); break;
-    case 'fork': circle(0.14, true); arrow(-75, 0.55); arrow(75, 0.55); break;
-    case 'swarm': circle(0.16, true); for (let i = 0; i < 8; i++) { const a = (i / 8) * Math.PI * 2; P(() => { c.arc(Math.cos(a) * 0.42 * s, Math.sin(a) * 0.42 * s, 0.09 * s, 0, Math.PI * 2); }, true); } break;
-    case 'hail': for (let r = 0; r < 3; r++) for (let col = 0; col < 3; col++) P(() => { c.arc((col - 1) * 0.34 * s, (r - 1) * 0.34 * s, 0.11 * s, 0, Math.PI * 2); }, true); break;
-    case 'phoenix': P(() => { c.moveTo(-0.5 * s, 0.3 * s); c.quadraticCurveTo(-0.1 * s, -0.55 * s, 0.35 * s, -0.3 * s); c.quadraticCurveTo(0.05 * s, 0.05 * s, 0.5 * s, 0.35 * s); c.quadraticCurveTo(0.1 * s, 0.5 * s, -0.5 * s, 0.3 * s); }); break;
-    case 'mirror-bslash': line(-0.55, -0.55, 0.55, 0.55); line(-0.55, 0.1, -0.15, -0.3); line(0.15, 0.3, 0.55, -0.05); break;
-    case 'mirror-slash': line(-0.55, 0.55, 0.55, -0.55); line(-0.3, -0.15, 0.1, 0.55); line(-0.05, -0.55, 0.3, -0.15); break;
-    case 'ramp-a': case 'ramp-b': case 'ramp-c': case 'ramp-d': {
-      // surface plane at the block's true reflection angle + hatch ticks + incoming/outgoing arrows
-      const deg = { 'ramp-a': 20, 'ramp-b': 70, 'ramp-c': 35, 'ramp-d': 55 }[icon];
-      const th = (deg * Math.PI) / 180, dx = Math.cos(th), dy = Math.sin(th), nx = -Math.sin(th), ny = Math.cos(th);
-      line(-dx * 0.55, -dy * 0.55, dx * 0.55, dy * 0.55);
-      for (const off of [-0.34, 0, 0.34]) line(dx * off + nx * 0.16, dy * off + ny * 0.16, dx * off - nx * 0.05, dy * off - ny * 0.05);
-      break;
-    }
-    case 'bumper': circle(0.5); circle(0.3); circle(0.11, true); break;
-    case 'prism': P(() => { poly(c, [[0, -0.55 * s], [0.55 * s, 0.45 * s], [-0.55 * s, 0.45 * s]]); }); line(-0.3, -0.1, 0.3, 0.15); break;
-    case 'dice': P(() => rr(c, -0.45 * s, -0.45 * s, 0.9 * s, 0.9 * s, 0.14 * s)); [[-0.22, -0.22], [0.22, 0.22], [0, 0], [-0.22, 0.22], [0.22, -0.22]].forEach(([x, y]) => P(() => { c.arc(x * s, y * s, 0.09 * s, 0, Math.PI * 2); }, true)); break;
-    case 'reverse': P(() => { c.arc(0, 0, 0.38 * s, Math.PI * 0.15, Math.PI * 1.7); }); arrow(90, 0.3); break;
-    case 'portal': P(() => { c.ellipse(0, 0, 0.34 * s, 0.55 * s, 0, 0, Math.PI * 2); }); P(() => c.arc(0, 0, 0.3 * s, time * 2 + seed, time * 2 + seed + 3.6)); P(() => c.arc(0, 0, 0.16 * s, -time * 3, -time * 3 + 3)); break;
-    case 'gate': P(() => { c.moveTo(-0.35 * s, -0.42 * s); c.lineTo(0.08 * s, 0); c.lineTo(-0.35 * s, 0.42 * s); }); P(() => { c.moveTo(0.12 * s, -0.42 * s); c.lineTo(0.55 * s, 0); c.lineTo(0.12 * s, 0.42 * s); }); break;
-    case 'ice': for (let i = 0; i < 3; i++) { const a = (i * Math.PI) / 3; line(-Math.cos(a) * 0.55, -Math.sin(a) * 0.55, Math.cos(a) * 0.55, Math.sin(a) * 0.55); } break;
-    case 'snow': for (let i = 0; i < 3; i++) { const a = (i * Math.PI) / 3 + 0.4; line(-Math.cos(a) * 0.55, -Math.sin(a) * 0.55, Math.cos(a) * 0.55, Math.sin(a) * 0.55); const ex = Math.cos(a) * 0.4, ey = Math.sin(a) * 0.4; line(ex, ey, ex + 0.16 * Math.cos(a + 0.7), ey + 0.16 * Math.sin(a + 0.7)); line(ex, ey, ex + 0.16 * Math.cos(a - 0.7), ey + 0.16 * Math.sin(a - 0.7)); } break;
-    case 'flame': P(() => { c.moveTo(0, -0.58 * s); c.quadraticCurveTo(0.45 * s, -0.05 * s, 0.32 * s, 0.32 * s); c.quadraticCurveTo(0.2 * s, 0.55 * s, -0.05 * s, 0.5 * s); c.quadraticCurveTo(-0.42 * s, 0.42 * s, -0.28 * s, 0.02 * s); c.quadraticCurveTo(-0.15 * s, -0.2 * s, 0, -0.58 * s); }, true); break;
-    case 'bolt': P(() => { poly(c, [[0.12, -0.6], [-0.3, 0.12], [-0.02, 0.12], [-0.12, 0.6], [0.32, -0.12], [0.04, -0.12]].map(p => [p[0] * s, p[1] * s])); }, true); break;
-    case 'venom': case 'acid': P(() => { c.moveTo(0, -0.58 * s); c.quadraticCurveTo(0.42 * s, 0.05 * s, 0.3 * s, 0.38 * s); c.quadraticCurveTo(0.14 * s, 0.58 * s, 0, 0.58 * s); c.quadraticCurveTo(-0.3 * s, 0.45 * s, -0.2 * s, 0.1 * s); c.quadraticCurveTo(-0.12 * s, -0.12 * s, 0, -0.58 * s); }); circle(0.1); break;
-    case 'plasma': circle(0.2, true); P(() => { c.ellipse(0, 0, 0.55 * s, 0.22 * s, 0.5, 0, Math.PI * 2); }); break;
-    case 'emp': circle(0.12, true); [0.3, 0.48].forEach(r => P(() => c.arc(0, 0.1 * s, r * s, Math.PI * 1.15, Math.PI * 1.85))); break;
-    case 'sun': circle(0.3); for (let i = 0; i < 8; i++) { const a = (i / 8) * Math.PI * 2; line(Math.cos(a) * 0.42, Math.sin(a) * 0.42, Math.cos(a) * 0.6, Math.sin(a) * 0.6); } break;
-    case 'domino': P(() => rr(c, -0.3 * s, -0.55 * s, 0.42 * s, 1.05 * s, 0.06 * s)); arrow(55, 0.4); break;
-    case 'chain': P(() => { c.ellipse(-0.2 * s, 0, 0.32 * s, 0.2 * s, 0.6, 0, Math.PI * 2); }); P(() => { c.ellipse(0.2 * s, 0, 0.32 * s, 0.2 * s, 0.6, 0, Math.PI * 2); }); break;
-    case 'magnet': P(() => { c.beginPath(); c.arc(0, -0.08 * s, 0.38 * s, Math.PI, 0, false); c.lineTo(0.38 * s, 0.45 * s); c.moveTo(-0.38 * s, 0.08 * s); c.lineTo(-0.38 * s, 0.45 * s); }); line(-0.38, 0.2, -0.38, 0.2); break;
-    case 'honey': P(() => { for (let i = 0; i < 6; i++) { const a = Math.PI / 3 * i + 0.5; const x = Math.cos(a) * 0.5 * s, y = Math.sin(a) * 0.5 * s; i ? c.lineTo(x, y) : c.moveTo(x, y); } c.closePath(); }); circle(0.16); break;
-    case 'sponge': P(() => rr(c, -0.52 * s, -0.42 * s, 1.04 * s, 0.84 * s, 0.22 * s)); [[-0.25, -0.15], [0.2, 0.1], [0.05, -0.25], [-0.1, 0.22]].forEach(([x, y]) => P(() => { c.arc(x * s, y * s, 0.1 * s, 0, Math.PI * 2); })); break;
-    case 'clock': circle(0.52); line(0, 0, 0, -0.34); line(0, 0, 0.26, 0.14); break;
-    case 'skull': circle(0.42); P(() => rr(c, -0.24 * s, 0.18 * s, 0.48 * s, 0.34 * s, 0.06 * s)); [[-0.18, -0.05], [0.18, -0.05]].forEach(([x, y]) => P(() => { c.arc(x * s, y * s, 0.11 * s, 0, Math.PI * 2); }, true)); break;
-    case 'orb': circle(0.48); circle(0.28); break;
-    case 'star': P(() => star5(c, 0.58 * s, 0.26 * s), true); break;
-    case 'chest': P(() => rr(c, -0.52 * s, -0.05 * s, 1.04 * s, 0.5 * s, 0.08 * s)); P(() => { c.arc(0, -0.05 * s, 0.52 * s, Math.PI, 0); }); circle(0.12, true); break;
-    case 'key': circle(0.24); line(0.2, 0.18, 0.5, 0.48); line(0.34, 0.32, 0.52, 0.3); line(0.44, 0.42, 0.62, 0.4); break;
-    case 'lock': P(() => rr(c, -0.4 * s, -0.05 * s, 0.8 * s, 0.6 * s, 0.1 * s), true); P(() => { c.arc(0, -0.05 * s, 0.28 * s, Math.PI, 0); }); circle(0.12, true); break;
-    case 'crown': P(() => { poly(c, [[-0.55, 0.35], [-0.55, -0.25], [-0.25, 0.05], [0, -0.4], [0.25, 0.05], [0.55, -0.25], [0.55, 0.35]].map(p => [p[0] * s, p[1] * s])); }, true); line(-0.55, 0.35, 0.55, 0.35); break;
-    case 'heart':
-      P(() => { c.moveTo(0, 0.5 * s); c.bezierCurveTo(-0.65 * s, 0.05 * s, -0.4 * s, -0.5 * s, 0, -0.2 * s); c.bezierCurveTo(0.4 * s, -0.5 * s, 0.65 * s, 0.05 * s, 0, 0.5 * s); }, true); break;
-    case 'shield': P(() => { c.moveTo(0, -0.58 * s); c.lineTo(0.48 * s, -0.38 * s); c.lineTo(0.48 * s, 0.08 * s); c.quadraticCurveTo(0.48 * s, 0.42 * s, 0, 0.6 * s); c.quadraticCurveTo(-0.48 * s, 0.42 * s, -0.48 * s, 0.08 * s); c.lineTo(-0.48 * s, -0.38 * s); c.closePath(); }); break;
-    case 'regen': circle(0.5); line(0, -0.3, 0, 0.3); line(-0.3, 0, 0.3, 0); break;
-    case 'ghost': P(() => { c.moveTo(-0.42 * s, 0.5 * s); c.lineTo(-0.42 * s, -0.05 * s); c.quadraticCurveTo(-0.42 * s, -0.5 * s, 0, -0.5 * s); c.quadraticCurveTo(0.42 * s, -0.5 * s, 0.42 * s, -0.05 * s); c.lineTo(0.42 * s, 0.5 * s); c.lineTo(0.2 * s, 0.32 * s); c.lineTo(0, 0.5 * s); c.lineTo(-0.2 * s, 0.32 * s); c.closePath(); }); [[-0.15, -0.1], [0.15, -0.1]].forEach(([x, y]) => P(() => { c.arc(x * s, y * s, 0.07 * s, 0, Math.PI * 2); }, true)); break;
-    case 'core': P(() => { for (let i = 0; i < 6; i++) { const a = Math.PI / 3 * i + 0.5; const x = Math.cos(a) * 0.55 * s, y = Math.sin(a) * 0.55 * s; i ? c.lineTo(x, y) : c.moveTo(x, y); } c.closePath(); }); circle(0.22, true); break;
-    default: circle(0.4);
-  }
-}
-
-// ---------------- block rendering ----------------
+// ---------------- block rendering (cached via active skin + RenderCache) ----------------
 function drawBlockShape(c, def, x, y, w, h, o = {}) {
-  const { time = 0, hp = def.hp, maxHp = def.hp, shield = 0, flash = 0, lockedActive = false, phased = false, burn = false, poison = false, chill = false, disabled = false, seed = 0 } = o;
+  const {
+    time = 0, hp = def.hp, maxHp = def.hp, shield = 0, flash = 0,
+    lockedActive = false, phased = false, burn = false, poison = false,
+    chill = false, disabled = false, seed = 0, sheenAlpha = 0,
+  } = o;
   const fx = def.fx;
+  const skin = activeSkin();
+  const isV2 = skin.id === 'v2';
+  const cx = x + w / 2, cy = y + h / 2;
+  const dprScale = (o.pixelScale && o.pixelScale > 0) ? o.pixelScale : 1;
+  const wPx = Math.max(16, Math.round(w * dprScale));
+  const hPx = Math.max(16, Math.round(h * dprScale));
+  const rad = Math.max(4, Math.round(w * (isV2 ? 0.18 : 0.14)));
+
   c.save();
   if (phased) c.globalAlpha = 0.32;
-  const cx = x + w / 2, cy = y + h / 2;
+
   if (fx.gate) {
     c.globalAlpha *= 0.9;
     const g = c.createLinearGradient(x, y, x + w, y + h);
-    g.addColorStop(0, def.color[0] + '55'); g.addColorStop(1, def.color[1] + '44');
-    rr(c, x, y, w, h, 12); c.fillStyle = g; c.fill();
-    c.setLineDash([8, 6]); c.lineDashOffset = -time * 30;
-    c.strokeStyle = def.color[0]; c.lineWidth = 3; c.stroke(); c.setLineDash([]);
+    g.addColorStop(0, def.color[0] + '55');
+    g.addColorStop(1, def.color[1] + '44');
+    rr(c, x, y, w, h, rad);
+    c.fillStyle = g;
+    c.fill();
+    c.setLineDash([8, 6]);
+    c.lineDashOffset = -time * 30;
+    c.strokeStyle = def.color[0];
+    c.lineWidth = isV2 ? 2.5 : 3;
+    c.stroke();
+    c.setLineDash([]);
+    c.save();
+    c.translate(cx, cy);
+    if (isV2) drawIconV2(c, def.icon, Math.min(w, h) * 0.33, time, seed);
+    else drawIcon(c, def.icon, Math.min(w, h) * 0.34, time, seed, hexLuminance(def.color[1]) < 0.5);
+    c.restore();
   } else if (fx.portal) {
-    const g = c.createRadialGradient(cx, cy, 4, cx, cy, w * 0.7);
-    g.addColorStop(0, '#05020f'); g.addColorStop(0.75, def.color[1]); g.addColorStop(1, def.color[0]);
-    rr(c, x, y, w, h, 14); c.fillStyle = g; c.fill();
-    c.strokeStyle = 'rgba(255,255,255,0.5)'; c.lineWidth = 2.5; c.stroke();
+    const portalSpr = renderCache.portalSwirl(def.color[0], def.color[1], Math.max(wPx, hPx));
+    c.drawImage(portalSpr, x, y, w, h);
+    c.save();
+    c.translate(cx, cy);
+    if (isV2) drawIconV2(c, def.icon, Math.min(w, h) * 0.33, time, seed);
+    else drawIcon(c, def.icon, Math.min(w, h) * 0.34, time, seed, true);
+    c.restore();
   } else {
-    const spr = blockSprites[def.id];
-    if (spr && spr.complete && spr.naturalWidth) {
-      // Blender sprite: map front face onto tile (88% centered, so the lit top
-      // strip sits in the 8px gap instead of covering the tile above).
-      const sc = (w * 0.88) / (SPRITE_FRONT.x1 - SPRITE_FRONT.x0);
-      const fcxS = (SPRITE_FRONT.x0 + SPRITE_FRONT.x1) / 2, fcyS = (SPRITE_FRONT.y0 + SPRITE_FRONT.y1) / 2;
+    // Blit pre-baked tile (body + family material + shadow + icon) in 1 drawImage!
+    const tile = renderCache.tileCanvas(skin, def, wPx, hPx);
+    const padLog = tile.pad / dprScale;
+    c.drawImage(tile.canvas, x - padLog, y - padLog, w + padLog * 2, h + padLog * 2);
+
+    if (sheenAlpha > 0.01 && isV2) {
+      const sh = renderCache.sheenSprite(wPx, hPx);
       c.save();
-      if (o.shadow !== false) {
-        c.shadowColor = 'rgba(0,0,0,0.45)'; c.shadowBlur = 9; c.shadowOffsetY = 5;
-      }
-      c.drawImage(spr, cx - fcxS * sc, cy - fcyS * sc, SPRITE_RES * sc, SPRITE_RES * sc);
+      c.globalCompositeOperation = 'lighter';
+      c.globalAlpha *= sheenAlpha;
+      c.drawImage(sh, x, y, w, h);
       c.restore();
-      if (burn) { rr(c, x, y, w, h, 10); c.strokeStyle = '#ffb52e'; c.lineWidth = 4; c.stroke(); }
-      if (chill) { rr(c, x + 2, y + 2, w - 4, h - 4, 9); c.strokeStyle = '#a8ecff'; c.lineWidth = 3; c.stroke(); }
-    } else {
-      // Vector fallback (before sprite loads / if asset missing)
-      const g = c.createLinearGradient(x, y, x, y + h);
-      g.addColorStop(0, def.color[0]); g.addColorStop(1, def.color[1]);
-      rr(c, x, y, w, h, 10); c.fillStyle = g; c.fill();
-      c.strokeStyle = burn ? '#ffb52e' : 'rgba(255,255,255,0.5)'; c.lineWidth = burn ? 4 : 2.5; c.stroke();
-      rr(c, x + 4, y + 4, w - 8, h - 8, 7);
-      c.strokeStyle = 'rgba(255,255,255,0.20)'; c.lineWidth = 2; c.stroke();
-      if (chill) { rr(c, x + 2, y + 2, w - 4, h - 4, 9); c.strokeStyle = '#a8ecff'; c.lineWidth = 3; c.stroke(); }
-      c.beginPath(); c.arc(cx, cy, Math.min(w, h) * 0.30, 0, Math.PI * 2);
-      c.fillStyle = 'rgba(255,255,255,0.16)'; c.fill();
-      c.strokeStyle = 'rgba(255,255,255,0.35)'; c.lineWidth = 2; c.stroke();
     }
+    if (burn) { rr(c, x, y, w, h, rad); c.strokeStyle = '#ffb52e'; c.lineWidth = Math.max(2.5, w * 0.05); c.stroke(); }
+    if (chill) { rr(c, x + 2, y + 2, w - 4, h - 4, Math.max(3, rad - 1)); c.strokeStyle = '#a8ecff'; c.lineWidth = Math.max(2, w * 0.038); c.stroke(); }
   }
-  // icon (ink chosen by tile luminance so it reads on light and dark blocks)
-  const lum = (() => {
-    const hex = def.color[1].replace('#', '');
-    const r = parseInt(hex.slice(0, 2), 16), gg = parseInt(hex.slice(2, 4), 16), b = parseInt(hex.slice(4, 6), 16);
-    return (0.299 * r + 0.587 * gg + 0.114 * b) / 255;
-  })();
-  c.save(); c.translate(cx, cy);
-  drawIcon(c, def.icon, Math.min(w, h) * 0.34, time, seed, lum < 0.5);
-  c.restore();
+
   if (disabled) {
-    c.globalAlpha *= 0.75;
-    rr(c, x, y, w, h, 12); c.fillStyle = 'rgba(90,90,110,0.45)'; c.fill();
-    c.strokeStyle = '#8ab8ff'; c.lineWidth = 4;
-    c.beginPath(); c.moveTo(x + 10, y + h - 10); c.lineTo(x + w - 10, y + 10); c.stroke();
-    c.fillStyle = '#dfeaff'; c.font = `800 ${Math.round(h * 0.2)}px system-ui`; c.textAlign = 'center';
+    c.globalAlpha *= 0.78;
+    rr(c, x, y, w, h, rad);
+    c.fillStyle = 'rgba(90,90,110,0.48)';
+    c.fill();
+    c.strokeStyle = '#8ab8ff';
+    c.lineWidth = 3.5;
+    c.beginPath();
+    c.moveTo(x + w * 0.14, y + h - h * 0.14);
+    c.lineTo(x + w - w * 0.14, y + h * 0.14);
+    c.stroke();
+    c.fillStyle = '#dfeaff';
+    c.font = `800 ${Math.round(h * 0.2)}px system-ui`;
+    c.textAlign = 'center';
     c.fillText('EMP', cx, y + h - 8);
   }
-  if (flash > 0) { rr(c, x, y, w, h, 12); c.fillStyle = `rgba(255,255,255,${clamp(flash, 0, 0.12) / 0.12 * 0.75})`; c.fill(); }
-  // damage cracks (deterministic per block): appear below 65% HP, worsen below 35%
-  if (!def.utility && maxHp > 1 && hp > 0 && hp / maxHp < 0.65) {
-    const ratio = hp / maxHp;
-    let sRand = (seed * 2654435761 + def.id * 97) >>> 0;
-    const rnd = () => { sRand = (sRand * 1664525 + 1013904223) >>> 0; return sRand / 4294967296; };
-    const nCracks = ratio < 0.35 ? 3 : 2;
+
+  if (flash > 0) {
+    const fl = renderCache.flashSprite(wPx, hPx);
     c.save();
-    rr(c, x, y, w, h, 12); c.clip();
-    c.strokeStyle = `rgba(18,8,32,${0.35 + (0.65 - ratio) * 0.7})`; c.lineWidth = 2.2; c.lineCap = 'round';
-    for (let ci = 0; ci < nCracks; ci++) {
-      let px = x + w * (0.25 + rnd() * 0.5), py = y + h * (0.2 + rnd() * 0.3);
-      c.beginPath(); c.moveTo(px, py);
-      const segs = 3 + Math.floor(rnd() * 2);
-      for (let si = 0; si < segs; si++) {
-        px += (rnd() - 0.5) * w * 0.4; py += (rnd() - 0.2) * h * 0.34;
-        c.lineTo(clamp(px, x + 4, x + w - 4), clamp(py, y + 4, y + h - 4));
-      }
-      c.stroke();
-    }
+    c.globalAlpha *= clamp(flash, 0, 0.12) / 0.12 * 0.72;
+    c.drawImage(fl, x, y, w, h);
     c.restore();
   }
+
+  // Cached damage cracks (3 shared stages, flipped deterministically by seed)
+  if (!def.utility && maxHp > 1 && hp > 0 && hp / maxHp < 0.65) {
+    const ratio = hp / maxHp;
+    const stage = ratio < 0.25 ? 2 : ratio < 0.45 ? 1 : 0;
+    const ck = renderCache.crackSprite(stage, wPx, hPx);
+    if (seed & 1) {
+      c.save();
+      c.translate(cx, cy);
+      c.scale(seed & 2 ? -1 : 1, seed & 4 ? -1 : 1);
+      c.drawImage(ck, -w / 2, -h / 2, w, h);
+      c.restore();
+    } else {
+      c.drawImage(ck, x, y, w, h);
+    }
+  }
+
   if (poison) {
-    c.fillStyle = 'rgba(140,255,90,0.85)';
-    [[0.25, 0.78], [0.5, 0.85], [0.75, 0.78]].forEach(([px, py]) => { c.beginPath(); c.arc(x + w * px, y + h * py, 4, 0, Math.PI * 2); c.fill(); });
+    c.fillStyle = 'rgba(140,255,90,0.88)';
+    c.fillRect(x + w * 0.22 - 3, y + h * 0.78 - 3, 6, 6);
+    c.fillRect(x + w * 0.50 - 3, y + h * 0.85 - 3, 6, 6);
+    c.fillRect(x + w * 0.78 - 3, y + h * 0.78 - 3, 6, 6);
   }
+
   if (lockedActive) {
-    rr(c, x, y, w, h, 12); c.fillStyle = 'rgba(30,28,40,0.38)'; c.fill();
-    c.save(); c.translate(x + w - 16, y + 16); c.scale(0.45, 0.45);
-    c.strokeStyle = '#fff'; c.lineWidth = 5; rr(c, -16, -2, 32, 28, 6); c.stroke();
-    c.beginPath(); c.arc(0, -2, 11, Math.PI, 0); c.stroke(); c.restore();
+    rr(c, x, y, w, h, rad);
+    c.fillStyle = 'rgba(30,28,40,0.40)';
+    c.fill();
+    c.save();
+    c.translate(x + w - Math.max(12, w * 0.2), y + Math.max(12, h * 0.2));
+    const ls = Math.max(0.32, w / 160);
+    c.scale(ls, ls);
+    c.strokeStyle = '#fff';
+    c.lineWidth = 5;
+    rr(c, -16, -2, 32, 28, 6);
+    c.stroke();
+    c.beginPath();
+    c.arc(0, -2, 11, Math.PI, 0);
+    c.stroke();
+    c.restore();
   }
-  // hp badge — bottom-center (symmetric; pulses on hit flash)
+
+  // Cached HP badge pill (zero measureText / fillText per frame!)
   if (!def.utility && maxHp > 1) {
-    const txt = `${Math.max(0, Math.ceil(hp))}`;
-    const pulse = 1 + clamp(flash, 0, 0.12) * 1.6;
-    c.font = `800 ${Math.round(h * 0.23 * pulse)}px system-ui`;
-    const tw = c.measureText(txt).width + 14;
-    rr(c, cx - tw / 2, y + h - h * 0.32 - 4, tw, h * 0.32, 8); c.fillStyle = 'rgba(8,4,24,0.62)'; c.fill();
-    c.fillStyle = '#fff'; c.textAlign = 'center'; c.textBaseline = 'middle';
-    c.fillText(txt, cx, y + h - h * 0.16 - 4);
-    c.textBaseline = 'alphabetic';
+    const badge = renderCache.hpBadge(skin.id, hp, hPx);
+    const pulse = 1 + clamp(flash, 0, 0.12) * 1.4;
+    const bw = (badge.w / dprScale) * pulse;
+    const bh = (badge.h / dprScale) * pulse;
+    c.drawImage(badge.canvas, cx - bw / 2, y + h - bh - Math.max(2, h * 0.04), bw, bh);
   }
+
   if (shield > 0) {
-    c.font = `800 ${Math.round(h * 0.21)}px system-ui`;
-    const txt = `S${shield}`;
-    const tw = c.measureText(txt).width + 14;
-    rr(c, cx - tw / 2, y + 4, tw, h * 0.3, 8); c.fillStyle = 'rgba(30,80,220,0.78)'; c.fill();
-    c.strokeStyle = '#a8c8ff'; c.lineWidth = 2; c.stroke();
-    c.fillStyle = '#fff'; c.textAlign = 'center'; c.textBaseline = 'middle';
-    c.fillText(txt, cx, y + 4 + h * 0.16);
-    c.textBaseline = 'alphabetic';
+    const sb = renderCache.shieldBadge(skin.id, shield, hPx);
+    const sw = sb.w / dprScale;
+    const sh = sb.h / dprScale;
+    c.drawImage(sb.canvas, cx - sw / 2, y + Math.max(2, h * 0.04), sw, sh);
   }
   c.restore();
 }
@@ -1545,84 +1653,137 @@ function isPhasedOff(b, time) {
 
 // ---------------- main render ----------------
 function render(nowMs) {
+  const renderStart = performance.now();
   const t = nowMs / 1000;
+  const skin = activeSkin();
+  const profile = governor.getProfile();
+  const arena = sim?.arena || getShape(currentLevel?.shape);
+  ensureBackdrop(arena);
+
   ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
   ctx.clearRect(0, 0, view.w, view.h);
-  // background (generated nebula art), cover-fit
-  if (bgImg.complete && bgImg.naturalWidth) {
-    const s = Math.max(view.w / bgImg.naturalWidth, view.h / bgImg.naturalHeight);
-    ctx.drawImage(bgImg, (view.w - bgImg.naturalWidth * s) / 2, (view.h - bgImg.naturalHeight * s) / 2, bgImg.naturalWidth * s, bgImg.naturalHeight * s);
-  } else {
-    const g = ctx.createLinearGradient(0, 0, 0, view.h);
-    g.addColorStop(0, '#1b0b44'); g.addColorStop(1, '#0b0620'); ctx.fillStyle = g; ctx.fillRect(0, 0, view.w, view.h);
-  }
-  ctx.fillStyle = 'rgba(5,2,18,0.35)'; ctx.fillRect(0, 0, view.w, view.h);
 
   ctx.save();
   ctx.translate(view.ox, view.oy);
   ctx.scale(view.scale, view.scale);
-  if (shake > 0.2) { ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake); shake *= 0.88; }
-
-  // field frame
-  rr(ctx, 3, 3, FIELD_W - 6, FIELD_H - 6, 16);
-  ctx.fillStyle = 'rgba(10,6,32,0.55)'; ctx.fill();
-  ctx.strokeStyle = 'rgba(120,220,255,0.75)'; ctx.lineWidth = 3; ctx.stroke();
-  // grid dots
-  ctx.fillStyle = 'rgba(160,180,255,0.13)';
-  for (let cx = 1; cx < FIELD_W; cx += CELL) for (let cy = GRID_TOP; cy < FIELD_H; cy += CELL) {
-    ctx.beginPath(); ctx.arc(cx, cy, 2.4, 0, Math.PI * 2); ctx.fill();
+  if (shake > 0.2) {
+    if (settings.screenshake) ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
+    shake *= 0.88;
   }
-  // drain strip at bottom
-  const dg = ctx.createLinearGradient(0, FIELD_H - 26, 0, FIELD_H);
-  dg.addColorStop(0, 'rgba(255,60,90,0)'); dg.addColorStop(1, 'rgba(255,60,90,0.30)');
-  ctx.fillStyle = dg; ctx.fillRect(4, FIELD_H - 26, FIELD_W - 8, 22);
 
-  // twinkling stars inside field (slow parallax drift, bigger stars faster)
-  for (const st of stars) {
-    ctx.globalAlpha = 0.35 + 0.35 * Math.sin(t * 1.7 + st.p);
-    const sx = (st.x + t * st.r * 5) % FIELD_W;
-    ctx.fillStyle = '#cfe8ff'; ctx.beginPath(); ctx.arc(sx, st.y, st.r, 0, Math.PI * 2); ctx.fill();
+  // Twinkling stars (skipped in Battery Saver / low quality; fillRect instead of arc)
+  if (profile.twinkleStars) {
+    ctx.save();
+    const pts = arena.points;
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.closePath();
+    ctx.clip();
+    ctx.fillStyle = '#cfe8ff';
+    for (const st of stars) {
+      ctx.globalAlpha = 0.28 + 0.30 * Math.sin(t * 1.7 + st.p);
+      const sx = (st.x + t * st.r * 5) % FIELD_W;
+      const sz = st.r * 1.8;
+      ctx.fillRect(sx, st.y, sz, sz);
+    }
+    ctx.globalAlpha = 1;
+    ctx.restore();
   }
-  ctx.globalAlpha = 1;
 
-  if (!sim) { ctx.restore(); return; }
+  if (!sim) { ctx.restore(); lastRenderDurMs = performance.now() - renderStart; return; }
 
-  // aim preview (damage-accurate first-ball path + first-hit intel)
+  // aim preview (memoized — only re-simulates when angle/ballType/arena/blocks change)
   if (sim.phase === 'aim' && screen === 'game' && !paused) {
-    const info = {};
-    const pts = previewTrajectory(sim.blocks, aimAngle, 7, info, { ballType: sim.spawnQueue && sim.spawnQueue[0] });
+    const PREVIEW_MAX_BOUNCES = 4;
+    const PREVIEW_MAX_DIST = 1100;
+    const FADE_START = PREVIEW_MAX_DIST * 0.28;
+    const alphaAt = (d) => {
+      if (d <= FADE_START) return 0.95;
+      if (d >= PREVIEW_MAX_DIST) return 0;
+      const u = (d - FADE_START) / (PREVIEW_MAX_DIST - FADE_START);
+      return 0.95 * Math.pow(1 - u, 1.6);
+    };
+    const pKey = `${aimAngle.toFixed(2)}:${sim.spawnQueue?.[0] || 'standard'}:${arena.id}:${sim.destroyedCount || 0}:${sim.blocks.length}`;
+    if (previewCache.key !== pKey) {
+      const info = {};
+      const pts = previewTrajectory(sim.blocks, aimAngle, PREVIEW_MAX_BOUNCES, info, {
+        ballType: sim.spawnQueue && sim.spawnQueue[0],
+        arena: sim.arena,
+        maxDist: PREVIEW_MAX_DIST,
+      });
+      previewCache = { key: pKey, pts, info };
+    }
+    const { pts, info } = previewCache;
     if (pts.length > 1) {
       ctx.save();
-      ctx.setLineDash([12, 10]); ctx.lineDashOffset = -t * 60;
-      ctx.strokeStyle = 'rgba(140,240,255,0.95)'; ctx.lineWidth = 3.5; ctx.lineCap = 'round';
-      ctx.shadowColor = '#5ce1ff'; ctx.shadowBlur = 10;
-      ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
-      for (const p of pts.slice(1)) ctx.lineTo(p.x, p.y);
-      ctx.stroke(); ctx.setLineDash([]);
-      for (const p of pts.slice(1, -1)) { ctx.beginPath(); ctx.arc(p.x, p.y, 6, 0, Math.PI * 2); ctx.strokeStyle = 'rgba(255,210,63,0.9)'; ctx.lineWidth = 3; ctx.stroke(); }
-      ctx.shadowBlur = 0;
-      // chevrons along the path showing direction of travel
-      ctx.fillStyle = 'rgba(255,255,255,0.9)';
-      let acc = 0, nextChev = 40;
+      const dists = [0];
       for (let i = 1; i < pts.length; i++) {
+        const segLen = pts[i].jump ? 0 : Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+        dists.push(dists[i - 1] + segLen);
+      }
+      // Double-stroke glow (replaces expensive shadowBlur: 8)
+      ctx.setLineDash([12, 10]);
+      ctx.lineCap = 'round';
+      for (let i = 1; i < pts.length; i++) {
+        if (pts[i].jump) continue;
+        const ax = pts[i - 1].x, ay = pts[i - 1].y, bx = pts[i].x, by = pts[i].y;
+        const a0 = alphaAt(dists[i - 1]), a1 = alphaAt(dists[i]);
+        if (a0 < 0.02 && a1 < 0.02) continue;
+        ctx.lineDashOffset = dists[i - 1] - t * 60;
+        const avgA = (a0 + a1) * 0.5;
+        ctx.strokeStyle = `rgba(92,225,255,${(avgA * 0.28).toFixed(3)})`;
+        ctx.lineWidth = 8;
+        ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+        ctx.strokeStyle = `rgba(140,240,255,${avgA.toFixed(3)})`;
+        ctx.lineWidth = 3.2;
+        ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+      }
+      ctx.setLineDash([]);
+
+      for (let i = 1; i < pts.length - 1; i++) {
+        if (pts[i].jump || pts[i + 1]?.jump) continue;
+        const a = alphaAt(dists[i]);
+        if (a < 0.05) continue;
+        ctx.beginPath();
+        ctx.arc(pts[i].x, pts[i].y, 6, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(255,210,63,${a.toFixed(3)})`;
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      }
+
+      let nextChev = 40;
+      for (let i = 1; i < pts.length; i++) {
+        if (pts[i].jump) continue;
         const ax = pts[i - 1].x, ay = pts[i - 1].y, bx = pts[i].x, by = pts[i].y;
         const segLen = Math.hypot(bx - ax, by - ay);
         if (segLen < 1) continue;
+        const acc = dists[i - 1];
         const ux = (bx - ax) / segLen, uy = (by - ay) / segLen;
         while (nextChev <= acc + segLen) {
-          const d = nextChev - acc;
-          const px = ax + ux * d, py = ay + uy * d;
-          const ang = Math.atan2(uy, ux);
-          ctx.save(); ctx.translate(px, py); ctx.rotate(ang);
-          ctx.beginPath(); ctx.moveTo(7, 0); ctx.lineTo(-5, -6); ctx.lineTo(-5, 6); ctx.closePath(); ctx.fill();
-          ctx.restore();
+          const a = alphaAt(nextChev);
+          if (a >= 0.05) {
+            const d = nextChev - acc;
+            const px = ax + ux * d, py = ay + uy * d;
+            const ang = Math.atan2(uy, ux);
+            const sc = 0.65 + 0.35 * (a / 0.95);
+            ctx.save();
+            ctx.translate(px, py); ctx.rotate(ang); ctx.scale(sc, sc);
+            ctx.fillStyle = `rgba(255,255,255,${a.toFixed(3)})`;
+            ctx.beginPath();
+            ctx.moveTo(7, 0); ctx.lineTo(-5, -6); ctx.lineTo(-5, 6); ctx.closePath();
+            ctx.fill();
+            ctx.restore();
+          }
           nextChev += 56;
         }
-        acc += segLen;
       }
-      // first-hit reticle + intel chip
-      if (info.firstHit && info.firstHitPoint) {
+
+      if (info.firstHit && info.firstHitPoint && (info.firstHitDist == null || info.firstHitDist <= PREVIEW_MAX_DIST)) {
         const fp = info.firstHitPoint, fh = info.firstHit;
+        const retAlpha = info.firstHitDist != null ? clamp(alphaAt(info.firstHitDist) * 1.3, 0.25, 1) : 1;
+        ctx.save();
+        ctx.globalAlpha = retAlpha;
         const pr = 13 + Math.sin(t * 6) * 2.5;
         ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 3;
         ctx.beginPath(); ctx.arc(fp.x, fp.y, pr, 0, Math.PI * 2); ctx.stroke();
@@ -1638,13 +1799,17 @@ function render(nowMs) {
         ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.fillText(label, chipX + tw / 2, chipY + 16);
         ctx.textBaseline = 'alphabetic';
+        ctx.restore();
       }
       ctx.restore();
     }
   }
 
-  // blocks (with staggered ease-out-back intro animation per level)
+  // blocks (1 drawImage per cached tile + subtle V2 diagonal sheen wave)
   const introNow = performance.now();
+  const pxScale = Math.max(0.5, view.scale * view.dpr);
+  const sheenWave = (t * 0.65) % 4.6;
+  const sheenOn = skin.id === 'v2' && profile.sheenEnabled;
   for (const b of sim.blocks) {
     if (!b.alive) continue;
     const local = (introNow - levelStartAt) / 1000 - (b.row * 0.07 + b.col * 0.025);
@@ -1652,76 +1817,121 @@ function render(nowMs) {
     const k = clamp(local / 0.45, 0, 1);
     const ease = 1 + 2.7 * Math.pow(k - 1, 3) + 1.7 * Math.pow(k - 1, 2); // easeOutBack
     const sc = k >= 1 ? 1 : Math.max(0.05, ease);
+    let sheenAlpha = 0;
+    if (sheenOn && !b.def.utility) {
+      const dist = Math.abs((b.col * 0.18 + b.row * 0.28) - sheenWave);
+      if (dist < 0.26) sheenAlpha = (1 - dist / 0.26) * 0.55;
+    }
     ctx.save();
     if (sc < 1) { ctx.translate(b.cx, b.cy); ctx.scale(sc, sc); ctx.translate(-b.cx, -b.cy); }
     drawBlockShape(ctx, b.def, b.x, b.y, b.w, b.h, {
       time: t, hp: b.hp, maxHp: b.maxHp, shield: b.shield, flash: b.flashT,
       lockedActive: b.locked && !sim.unlocked, phased: isPhasedOff(b, sim.time),
       burn: b.burnT > 0, poison: b.poisonT > 0 || b.acidT > 0, chill: b.chillT > 0,
-      disabled: b.disabled, seed: b.uid,
+      disabled: b.disabled, seed: b.uid, pixelScale: pxScale, sheenAlpha,
     });
     ctx.restore();
   }
 
-  // zap lines
+  // zap lines (2-pass stroke, zero shadowBlur)
   for (const z of zapLines) {
-    ctx.save(); ctx.globalAlpha = clamp(z.life / 0.18, 0, 1);
-    ctx.strokeStyle = '#ffe88a'; ctx.lineWidth = 3.5; ctx.shadowColor = '#ffd23f'; ctx.shadowBlur = 12;
-    ctx.beginPath(); ctx.moveTo(z.x1, z.y1);
-    const mx = (z.x1 + z.x2) / 2 + (Math.random() - 0.5) * 26, my = (z.y1 + z.y2) / 2 + (Math.random() - 0.5) * 26;
-    ctx.lineTo(mx, my); ctx.lineTo(z.x2, z.y2); ctx.stroke(); ctx.restore();
+    ctx.save();
+    ctx.globalAlpha = clamp(z.life / 0.18, 0, 1);
+    const mx = (z.x1 + z.x2) / 2 + (Math.random() - 0.5) * 26;
+    const my = (z.y1 + z.y2) / 2 + (Math.random() - 0.5) * 26;
+    ctx.strokeStyle = 'rgba(255,210,63,0.45)'; ctx.lineWidth = 8;
+    ctx.beginPath(); ctx.moveTo(z.x1, z.y1); ctx.lineTo(mx, my); ctx.lineTo(z.x2, z.y2); ctx.stroke();
+    ctx.strokeStyle = '#fff5b8'; ctx.lineWidth = 2.8;
+    ctx.beginPath(); ctx.moveTo(z.x1, z.y1); ctx.lineTo(mx, my); ctx.lineTo(z.x2, z.y2); ctx.stroke();
+    ctx.restore();
   }
 
-  // balls: AssetGen fireball sprite (slowly tumbling) with glow; gradient fallback.
-  // Non-Standard types carry their type colour as glow + ring so a mixed
-  // burst reads at a glance (and radius comes from the ball itself).
-  for (const ball of sim.balls) {
-    const bt = BALL_MAP[ball.typeId] || BALL_MAP.standard;
-    const R = ball.r || BALL_R;
+  // V2 fading ball ribbon trails (1 stroke per ball instead of particles)
+  if (skin.id === 'v2' && profile.ribbonsEnabled && sim.balls.length) {
     ctx.save();
-    ctx.shadowColor = bt.color; ctx.shadowBlur = 16;
-    if (orbImg.complete && orbImg.naturalWidth) {
-      const S = R * 3.4;
-      ctx.translate(ball.x, ball.y);
-      ctx.rotate(((ball.id * 137) % 360) * Math.PI / 180 + ball.life * 1.5);
-      ctx.drawImage(orbImg, -S / 2, -S / 2, S, S);
-      ctx.rotate(-(((ball.id * 137) % 360) * Math.PI / 180 + ball.life * 1.5));
-      ctx.translate(-ball.x, -ball.y);
-    } else {
-      const g = ctx.createRadialGradient(ball.x - 3, ball.y - 3, 1, ball.x, ball.y, R + 2);
-      g.addColorStop(0, '#ffffff'); g.addColorStop(0.55, bt.color); g.addColorStop(1, '#241058');
-      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(ball.x, ball.y, R, 0, Math.PI * 2); ctx.fill();
-    }
-    if (ball.typeId && ball.typeId !== 'standard') {
-      ctx.beginPath(); ctx.arc(ball.x, ball.y, R + 2.5, 0, Math.PI * 2);
-      ctx.strokeStyle = bt.color; ctx.lineWidth = 2.5; ctx.stroke();
-      if (ball.explodeOnHit && !ball.explosionUsed) { // armed explosive pulses
-        ctx.beginPath(); ctx.arc(ball.x, ball.y, R + 6 + Math.sin(t * 9 + ball.id) * 2, 0, Math.PI * 2);
-        ctx.strokeStyle = 'rgba(255,56,96,0.65)'; ctx.lineWidth = 1.6; ctx.stroke();
+    ctx.lineCap = 'round';
+    const aliveIds = new Set();
+    for (const ball of sim.balls) {
+      aliveIds.add(ball.id);
+      const bt = BALL_MAP[ball.typeId] || BALL_MAP.standard;
+      const tr = ballTrails.get(ball.id);
+      if (!tr || tr[0] < 0) continue;
+      const ptsCount = tr[1];
+      if (ptsCount < 2) continue;
+      const head = tr[0];
+      ctx.strokeStyle = bt.color;
+      ctx.globalAlpha = 0.28;
+      ctx.lineWidth = (ball.r || BALL_R) * 0.9;
+      ctx.beginPath();
+      for (let i = 0; i < ptsCount; i++) {
+        const slot = (head - i + 4) % 4;
+        const px = tr[2 + slot * 2];
+        const py = tr[3 + slot * 2];
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
       }
+      ctx.stroke();
+    }
+    if (ballTrails.size > aliveIds.size + 40) {
+      for (const id of ballTrails.keys()) if (!aliveIds.has(id)) ballTrails.delete(id);
     }
     ctx.restore();
   }
 
-  // explosion sprite flashes (AssetGen cartoon burst)
-  if (explosionImg.complete && explosionImg.naturalWidth) {
-    for (const f of flashes) {
-      const k = 1 - f.life / f.maxLife;
+  // balls (pre-baked glow sprites — zero shadowBlur per frame!)
+  for (const ball of sim.balls) {
+    const bt = BALL_MAP[ball.typeId] || BALL_MAP.standard;
+    const R = ball.r || BALL_R;
+    const spr = renderCache.ballSprite(skin, bt, R * pxScale);
+    const halfLog = spr.halfSize / pxScale;
+    if (skin.id === 'classic') {
       ctx.save();
-      ctx.globalAlpha = (1 - k) * 0.95;
-      ctx.translate(f.x, f.y); ctx.rotate(f.rot);
-      const S = f.size * (0.55 + 0.75 * k);
-      ctx.drawImage(explosionImg, -S / 2, -S / 2, S, S);
+      ctx.translate(ball.x, ball.y);
+      ctx.rotate(((ball.id * 137) % 360) * Math.PI / 180 + ball.life * 1.5);
+      ctx.drawImage(spr.canvas, -halfLog, -halfLog, halfLog * 2, halfLog * 2);
       ctx.restore();
+    } else {
+      ctx.drawImage(spr.canvas, ball.x - halfLog, ball.y - halfLog, halfLog * 2, halfLog * 2);
+    }
+    if (ball.explodeOnHit && !ball.explosionUsed) {
+      ctx.beginPath();
+      ctx.arc(ball.x, ball.y, R + 6 + Math.sin(t * 9 + ball.id) * 2, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(255,56,96,0.68)';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
     }
   }
 
-  // particles / rings / floaters
-  for (const p of particles) {
-    ctx.globalAlpha = clamp(p.life / p.maxLife, 0, 1);
-    ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill();
+  // explosion flashes (Classic sprite or V2 expanding soft glow ring)
+  const explosionImg = skin.getExplosionImg();
+  if (flashes.length) {
+    if (explosionImg && explosionImg.complete && explosionImg.naturalWidth) {
+      for (const f of flashes) {
+        const k = 1 - f.life / f.maxLife;
+        ctx.save();
+        ctx.globalAlpha = (1 - k) * 0.95;
+        ctx.translate(f.x, f.y); ctx.rotate(f.rot);
+        const S = f.size * (0.55 + 0.75 * k);
+        ctx.drawImage(explosionImg, -S / 2, -S / 2, S, S);
+        ctx.restore();
+      }
+    } else {
+      for (const f of flashes) {
+        const k = 1 - f.life / f.maxLife;
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = (1 - k) * 0.55;
+        const spr = renderCache.dotSprite('#ff9a3d');
+        const S = f.size * (0.45 + 0.75 * k);
+        ctx.drawImage(spr, f.x - S / 2, f.y - S / 2, S, S);
+        ctx.restore();
+      }
+    }
   }
-  ctx.globalAlpha = 1;
+
+  // pooled particles (pre-baked dot sprites, zero GC)
+  particlePool.draw(ctx, color => renderCache.dotSprite(color));
+
   for (const r of rings) {
     const k = 1 - r.life / r.maxLife;
     ctx.globalAlpha = (1 - k) * 0.9;
@@ -1737,19 +1947,21 @@ function render(nowMs) {
   }
   ctx.globalAlpha = 1;
 
-  // shooter
   drawShooter(t);
   ctx.restore();
+  lastRenderDurMs = performance.now() - renderStart;
 }
 
 function drawShooter(t) {
+  const skin = activeSkin();
+  const pxScale = Math.max(0.5, view.scale * view.dpr);
   const recoilPx = recoil; recoil = Math.max(0, recoil - 0.6);
   const aiming = sim && sim.phase === 'aim';
   ctx.save();
   ctx.translate(SHOOTER.x, SHOOTER.y);
   // static ground shadow + (aim-phase) pulse ring under the unit
   const sh = ctx.createRadialGradient(0, 14, 6, 0, 14, 66);
-  sh.addColorStop(0, 'rgba(0,0,0,0.55)'); sh.addColorStop(1, 'rgba(0,0,0,0)');
+  sh.addColorStop(0, 'rgba(0,0,0,0.52)'); sh.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = sh;
   ctx.beginPath(); ctx.ellipse(0, 14, 66, 24, 0, 0, Math.PI * 2); ctx.fill();
   if (aiming) {
@@ -1757,32 +1969,36 @@ function drawShooter(t) {
     ctx.lineWidth = 3;
     ctx.beginPath(); ctx.ellipse(0, 8, 70, 25, 0, 0, Math.PI * 2); ctx.stroke();
   }
-  // queued balls arc (visual only) — glowing spheres like the projectiles
+  // queued balls arc using cached ball sprites (zero per-frame radialGradient)
   if (aiming) {
     const q = Math.min(sim.pending, 9);
     for (let i = 0; i < q; i++) {
       const a = Math.PI * (0.15 + 0.7 * (i / Math.max(1, q - 1 || 1)));
       const bx = Math.cos(a) * 88, by = 26 - Math.sin(a) * 32;
       const bt = BALL_MAP[sim.spawnQueue && sim.spawnQueue[i]] || BALL_MAP.standard;
-      const g = ctx.createRadialGradient(bx - 2.5, by - 2.5, 1, bx, by, 8);
-      g.addColorStop(0, '#ffffff'); g.addColorStop(0.55, bt.color); g.addColorStop(1, '#241058');
-      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(bx, by, 7.5, 0, Math.PI * 2); ctx.fill();
+      const spr = renderCache.ballSprite(skin, bt, 7.5 * pxScale);
+      const halfLog = spr.halfSize / pxScale;
+      ctx.drawImage(spr.canvas, bx - halfLog, by - halfLog, halfLog * 2, halfLog * 2);
     }
   }
-  // turret (Blender sprite, rotated to aim; vector fallback until loaded)
   const a = (sim && sim.phase === 'firing' ? sim.aimAngle : aimAngle) * Math.PI / 180;
-  ctx.rotate(a);
-  ctx.translate(0, recoilPx * 0.7);
-  if (shooterImg.complete && shooterImg.naturalWidth) {
-    const DW = 240, sc = DW / SHOOTER_RES;
-    ctx.drawImage(shooterImg, -SHOOTER_PIVOT.x * sc, -SHOOTER_PIVOT.y * sc, DW, DW);
+  if (skin.id === 'v2') {
+    v2Skin.drawShooterV2(ctx, recoilPx, a, aiming, t);
   } else {
-    const bg = ctx.createLinearGradient(-14, 10, 14, -44);
-    bg.addColorStop(0, '#7a5cff'); bg.addColorStop(1, '#3d2a8f');
-    rr(ctx, -15, -52, 30, 62, 12); ctx.fillStyle = bg; ctx.fill();
-    ctx.strokeStyle = 'rgba(200,180,255,0.9)'; ctx.lineWidth = 2.5; ctx.stroke();
-    ctx.beginPath(); ctx.arc(0, -52, 13, 0, Math.PI * 2); ctx.fillStyle = '#241058'; ctx.fill();
-    ctx.strokeStyle = '#5ce1ff'; ctx.stroke();
+    const shooterImg = skin.getShooterImg();
+    ctx.rotate(a);
+    ctx.translate(0, recoilPx * 0.7);
+    if (shooterImg && shooterImg.complete && shooterImg.naturalWidth) {
+      const DW = 240, sc = DW / SHOOTER_RES;
+      ctx.drawImage(shooterImg, -SHOOTER_PIVOT.x * sc, -SHOOTER_PIVOT.y * sc, DW, DW);
+    } else {
+      const bg = ctx.createLinearGradient(-14, 10, 14, -44);
+      bg.addColorStop(0, '#7a5cff'); bg.addColorStop(1, '#3d2a8f');
+      rr(ctx, -15, -52, 30, 62, 12); ctx.fillStyle = bg; ctx.fill();
+      ctx.strokeStyle = 'rgba(200,180,255,0.9)'; ctx.lineWidth = 2.5; ctx.stroke();
+      ctx.beginPath(); ctx.arc(0, -52, 13, 0, Math.PI * 2); ctx.fillStyle = '#241058'; ctx.fill();
+      ctx.strokeStyle = '#5ce1ff'; ctx.stroke();
+    }
   }
   ctx.restore();
 }
@@ -1806,7 +2022,13 @@ function updateHUD() {
   $('btn-launch').disabled = spectating || sim.phase !== 'aim';
   $('loadout').classList.toggle('locked', spectating || sim.phase !== 'aim');
   $('loadout').classList.toggle('mode-locked', !!lockedAllocationFor(currentLevel));
-  setText('loadout-budget', `${sim.burstCost} / ${sim.burstBudget} PTS · ${sim.pending} BALLS QUEUED`);
+  const isLocked = spectating || !!lockedAllocationFor(currentLevel);
+  setText(
+    'loadout-budget',
+    isLocked
+      ? `${sim.burstCost}/${sim.burstBudget}pt · ${sim.pending} balls`
+      : `${uiSelectedTypes.length}/${MAX_LOADOUT_TYPES} · ${sim.burstCost}/${sim.burstBudget}pt · ${sim.pending} balls`
+  );
 }
 
 // ---------------- encyclopedia ----------------
@@ -1850,10 +2072,25 @@ let lastMs = 0;
 function frame(nowMs) {
   requestAnimationFrame(frame);
   if (!lastMs) lastMs = nowMs;
-  let dt = Math.min((nowMs - lastMs) / 1000, 0.1);
+  const rawDtMs = nowMs - lastMs;
+  let dt = Math.min(rawDtMs / 1000, 0.1);
   lastMs = nowMs;
 
-  if (sim && screen === 'game' && !paused && sim.phase !== 'done') {
+  // Idle render gating: skip rendering when game canvas is hidden behind menu/panels.
+  if (screen !== 'game') {
+    if (mode === 'race' && raceRoom?.status === 'RACING') updateRaceClock();
+    return;
+  }
+
+  // Quality governor tracks frame time during active play.
+  if (!paused && sim && sim.phase === 'firing') {
+    const prevCap = governor.getProfile().dprCap;
+    governor.recordFrame(rawDtMs);
+    if (governor.getProfile().dprCap !== prevCap) resize();
+  }
+
+  const pScale = effectiveParticleScale();
+  if (sim && !paused && sim.phase !== 'done') {
     if (sim.phase === 'firing') {
       const h = 1 / 60;
       const activeSpeed = spectating ? (spectateTargetSpeed || 1) : SPEEDS[settings.speedIdx];
@@ -1862,9 +2099,29 @@ function frame(nowMs) {
         stepSimulation(sim, h);
         simAccum -= h;
       }
-      // ball trails
-      for (const b of sim.balls) {
-        if (Math.random() < 0.7) particles.push({ x: b.x, y: b.y, vx: -b.vx * 0.05, vy: -b.vy * 0.05, life: 0.28, maxLife: 0.28, color: (BALL_MAP[b.typeId] || BALL_MAP.standard).color, size: 3.2 });
+      // Ball trails: V2 uses ring-buffer ribbons; Classic uses scaled pooled particles.
+      if (settings.graphicsSet === 'v2' && governor.getProfile().ribbonsEnabled) {
+        for (const b of sim.balls) {
+          let tr = ballTrails.get(b.id);
+          if (!tr) { tr = new Float32Array(10); tr[0] = -1; ballTrails.set(b.id, tr); }
+          const head = (tr[0] + 1) % 4;
+          tr[0] = head;
+          tr[1] = Math.min(4, tr[1] + 1);
+          tr[2 + head * 2] = b.x;
+          tr[3 + head * 2] = b.y;
+        }
+      } else {
+        const chance = trailEmitChance(sim.balls.length, pScale);
+        if (chance > 0) {
+          for (const b of sim.balls) {
+            if (Math.random() < chance) {
+              particlePool.spawn(
+                b.x, b.y, -b.vx * 0.05, -b.vy * 0.05,
+                0.26, 3.0, (BALL_MAP[b.typeId] || BALL_MAP.standard).color,
+              );
+            }
+          }
+        }
       }
     }
     if (sim.phase === 'done') {
@@ -1877,7 +2134,7 @@ function frame(nowMs) {
   }
   // Also arm when the sim reached 'done' outside the stepping block above
   // (e.g. BBB.stepSeconds in automated playtests, or a tab-switch pause).
-  if (sim && screen === 'game' && sim.phase === 'done') {
+  if (sim && sim.phase === 'done') {
     if (spectating) {
       if (!spectateDoneTold) { spectateDoneTold = true; updateSpectateBanner(); }
     } else if (!resultShown && resultTimer < 0) {
@@ -1892,10 +2149,9 @@ function frame(nowMs) {
   // drain engine events into fx/audio
   if (sim && sim.events.length) processEvents(sim.events.splice(0, sim.events.length));
 
-  // fx updates
+  // fx updates (pooled zero-GC particles)
   const fdt = dt;
-  for (const p of particles) { p.x += p.vx * fdt; p.y += p.vy * fdt; p.vy += 320 * fdt; p.vx *= 0.985; p.life -= fdt; }
-  particles = particles.filter(p => p.life > 0);
+  particlePool.update(fdt);
   for (const r of rings) r.life -= fdt;
   rings = rings.filter(r => r.life > 0);
   for (const f of floaters) { f.y -= 42 * fdt; f.life -= fdt; }
@@ -1906,14 +2162,37 @@ function frame(nowMs) {
   zapLines = zapLines.filter(z => z.life > 0);
 
   // burn ambience
-  if (sim) for (const b of sim.blocks) {
-    if (b.alive && b.burnT > 0 && Math.random() < 0.12)
-      particles.push({ x: b.cx + (Math.random() - 0.5) * b.w, y: b.y + 6, vx: (Math.random() - 0.5) * 40, vy: -120 - Math.random() * 80, life: 0.45, maxLife: 0.45, color: Math.random() < 0.5 ? '#ff9a3d' : '#ffd23f', size: 3.5 });
+  if (sim && pScale > 0) for (const b of sim.blocks) {
+    if (b.alive && b.burnT > 0 && Math.random() < 0.12 * pScale) {
+      particlePool.spawn(
+        b.cx + (Math.random() - 0.5) * b.w, b.y + 6,
+        (Math.random() - 0.5) * 40, -120 - Math.random() * 80,
+        0.45, 3.4, Math.random() < 0.5 ? '#ff9a3d' : '#ffd23f',
+      );
+    }
   }
 
-  render(nowMs);
-  if (screen === 'game') updateHUD();
+  // When paused, render once on transition and skip redundant frames until resumed/changed.
+  if (paused) {
+    if (!pauseFrameRendered) { render(nowMs); pauseFrameRendered = true; }
+  } else {
+    render(nowMs);
+    pauseFrameRendered = false;
+  }
+
+  updateHUD();
   if (mode === 'race' && raceRoom?.status === 'RACING') updateRaceClock();
+
+  // FPS / frame-time overlay (throttled to ~4Hz)
+  if (rawDtMs > 0) fpsEmaMs = fpsEmaMs * 0.9 + Math.min(rawDtMs, 100) * 0.1;
+  if ((settings.showFps || fpsOverride) && nowMs - fpsHudLastMs > 250) {
+    fpsHudLastMs = nowMs;
+    const fps = Math.round(1000 / Math.max(1, fpsEmaMs));
+    const prof = governor.getProfile();
+    const gLabel = settings.graphicsSet === 'v2' ? 'V2' : 'Classic';
+    const qLabel = settings.quality === 'auto' ? `Auto(T${prof.tier})` : settings.quality;
+    $('fps-hud').textContent = `${fps} FPS · ${lastRenderDurMs.toFixed(1)}ms · ${gLabel} · ${qLabel} · ${sim ? sim.balls.length : 0}b · ${particlePool.count}p`;
+  }
 }
 
 // ---------------- forge editor ----------------
@@ -2545,9 +2824,9 @@ const raceClient = new RaceClient({
         raceActiveStartedAt = room.race.startedAt;
         provingForge = false;
         forgeWaiting = false;
-        mpModeState = { score: 0, lives: me?.lives ?? GAUNTLET_LIVES };
+        mpModeState = { score: me?.score ?? 0, lives: me?.lives ?? GAUNTLET_LIVES };
         raceStageIndex = targetStage;
-        raceStageAttempts = 0;
+        raceStageAttempts = me?.attemptsOnStage ?? 0;
         const lvl = stageLevelForMultiplayer(targetStage);
         if (lvl) startLevel(lvl, 'race');
         AudioSys.launchSnd();
@@ -2561,7 +2840,13 @@ const raceClient = new RaceClient({
         };
         announceRace(startMsgs[gm] || startMsgs.race);
       } else {
+        if (me && mpModeState) {
+          if (me.eliminated) mpModeState.lives = 0;
+          else if (Number.isFinite(me.lives)) mpModeState.lives = Math.min(mpModeState.lives, me.lives);
+          if (Number.isFinite(me.score)) mpModeState.score = Math.max(mpModeState.score, me.score);
+        }
         updateRaceBar();
+        refreshModeHud();
         if (spectating) updateSpectateBanner();
       }
     } else if (room.status === 'FINISHED') {
@@ -3086,10 +3371,30 @@ window.BBB = {
   get soloSession() { return soloSession; },
   get forgeRows() { return forgeRows; },
   get provingForge() { return provingForge; },
-  setLoadout(alloc) { applyAllocation(alloc); return sim ? { pending: sim.pending, cost: sim.burstCost, budget: sim.burstBudget, counts: sim.loadout.counts } : null; },
-  getLoadout() { return { allocation: { ...uiAllocation }, counts: sim ? sim.loadout.counts : null }; },
+  setLoadout(types) { applySelectedTypes(types); return sim ? { selected: [...uiSelectedTypes], queue: [...sim.spawnQueue], pending: sim.pending, cost: sim.burstCost, budget: sim.burstBudget, counts: sim.loadout.counts } : null; },
+  getLoadout() { return { selected: [...uiSelectedTypes], queue: sim ? [...sim.spawnQueue] : null, counts: sim ? sim.loadout.counts : null }; },
   renderNow() { render(performance.now()); return true; },
-  spritesReady() { return Object.values(blockSprites).filter(i => i.complete && i.naturalWidth).length; },
+  spritesReady() { classicSkin.ensureAssets(onClassicAssetLoaded); return classicSkin.spritesReadyCount(); },
+  setGraphics(set) {
+    if (set !== 'classic' && set !== 'v2') return settings.graphicsSet;
+    settings.graphicsSet = set;
+    applyGraphicsChange();
+    return settings.graphicsSet;
+  },
+  perfStats() {
+    return {
+      graphicsSet: settings.graphicsSet,
+      quality: settings.quality,
+      tier: governor.getProfile().tier,
+      dpr: view.dpr,
+      fps: Math.round(1000 / Math.max(1, fpsEmaMs)),
+      renderMs: +lastRenderDurMs.toFixed(2),
+      particles: particlePool.count,
+      balls: sim ? sim.balls.length : 0,
+      cachedTiles: renderCache.tiles.size,
+      cachedBadges: renderCache.badges.size,
+    };
+  },
   sampleBank() { return { loaded: Object.entries(SampleBank.buffers).filter(([, b]) => b).map(([k]) => k), music: !!SampleBank.musicBuffer, musicPlaying: !!SampleBank.musicSrc }; },
   stepSeconds(sec = 1) {
     const n = Math.round(sec * 60);

@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BALLLLLLLS! — Graphics V2 Preview (All 100 Blocks)</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0620;
+    --panel: rgba(18, 10, 44, 0.9);
+    --border: rgba(150, 100, 255, 0.35);
+    --cyan: #5ce1ff;
+    --gold: #ffd23f;
+    --dim: #b9a8d9;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: radial-gradient(1200px 800px at 50% 10%, #241058 0%, var(--bg) 65%);
+    color: #f2ecff;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    padding: 18px;
+  }
+  header {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+    padding: 12px 16px; border-radius: 14px;
+    background: var(--panel); border: 1px solid var(--border);
+    margin-bottom: 16px;
+  }
+  h1 { margin: 0; font-size: 18px; letter-spacing: .04em; color: var(--cyan); }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; align-items: center; }
+  button, select {
+    min-height: 36px; padding: 6px 12px; border-radius: 9px;
+    border: 1px solid var(--border); background: rgba(45, 24, 96, 0.75);
+    color: #f2ecff; font: 700 12px system-ui, sans-serif; cursor: pointer;
+  }
+  button.active { border-color: var(--cyan); background: rgba(92, 225, 255, 0.22); }
+  #grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 10px;
+  }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    padding: 10px; text-align: center;
+  }
+  .pair { display: flex; justify-content: center; align-items: center; gap: 6px; margin-bottom: 6px; }
+  canvas { display: block; }
+  .name { font-size: 12px; font-weight: 800; color: #fff; }
+  .meta { font-size: 10px; color: var(--dim); margin-top: 2px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>BALLLLLLLS! — Block Graphics Preview (100 Blocks)</h1>
+  <div class="controls">
+    <button id="mode-v2" class="active">V2 (Glass Candy)</button>
+    <button id="mode-classic">Classic (3D)</button>
+    <button id="mode-both">Side-by-Side</button>
+    <select id="size-sel" aria-label="Tile size">
+      <option value="64">64 px</option>
+      <option value="80" selected>80 px</option>
+      <option value="112">112 px</option>
+    </select>
+    <select id="fam-sel" aria-label="Filter family"></select>
+  </div>
+</header>
+<main id="grid"></main>
+
+<script type="module">
+import { BLOCKS, FAMILIES } from './src/blocks.js';
+import { RenderCache } from './src/render/cache.js';
+import { classicSkin } from './src/render/skins/classic.js';
+import { v2Skin } from './src/render/skins/v2.js';
+import { rr, drawIcon, drawIconV2, hexLuminance } from './src/render/icons.js';
+
+const cache = new RenderCache();
+let mode = 'v2';
+let tileSize = 80;
+let family = 'All';
+
+const famSel = document.getElementById('fam-sel');
+for (const f of ['All', ...FAMILIES]) {
+  const op = document.createElement('option');
+  op.value = f;
+  op.textContent = f === 'All' ? 'All families (100)' : f;
+  famSel.appendChild(op);
+}
+
+function makeTileCanvas(skin, def, size) {
+  const pad = Math.round(size * 0.2);
+  const cvs = document.createElement('canvas');
+  cvs.width = size + pad * 2;
+  cvs.height = size + pad * 2;
+  cvs.style.width = `${Math.min(size, mode === 'both' ? 66 : size)}px`;
+  cvs.style.height = 'auto';
+  const c = cvs.getContext('2d');
+  if (def.fx.gate) {
+    const g = c.createLinearGradient(pad, pad, pad + size, pad + size);
+    g.addColorStop(0, def.color[0] + '55');
+    g.addColorStop(1, def.color[1] + '44');
+    rr(c, pad, pad, size, size, Math.round(size * 0.18));
+    c.fillStyle = g;
+    c.fill();
+    c.setLineDash([7, 5]);
+    c.strokeStyle = def.color[0];
+    c.lineWidth = 2.5;
+    c.stroke();
+    c.setLineDash([]);
+    c.save();
+    c.translate(pad + size / 2, pad + size / 2);
+    if (skin.id === 'v2') drawIconV2(c, def.icon, size * 0.33, 0.8, def.id);
+    else drawIcon(c, def.icon, size * 0.34, 0.8, def.id, hexLuminance(def.color[1]) < 0.5);
+    c.restore();
+  } else if (def.fx.portal) {
+    const spr = cache.portalSwirl(def.color[0], def.color[1], size);
+    c.drawImage(spr, pad, pad, size, size);
+    c.save();
+    c.translate(pad + size / 2, pad + size / 2);
+    if (skin.id === 'v2') drawIconV2(c, def.icon, size * 0.33, 0.8, def.id);
+    else drawIcon(c, def.icon, size * 0.34, 0.8, def.id, true);
+    c.restore();
+  } else {
+    const entry = cache.tileCanvas(skin, def, size, size);
+    const drawPad = entry.pad;
+    c.drawImage(entry.canvas, pad - drawPad, pad - drawPad);
+  }
+  if (!def.utility && def.hp > 1) {
+    const badge = cache.hpBadge(skin.id, def.hp, size);
+    c.drawImage(badge.canvas, pad + size / 2 - badge.w / 2, pad + size - badge.h - 2);
+  }
+  return cvs;
+}
+
+function renderGrid() {
+  const grid = document.getElementById('grid');
+  grid.innerHTML = '';
+  for (const def of BLOCKS) {
+    if (family !== 'All' && def.family !== family) continue;
+    const card = document.createElement('div');
+    card.className = 'card';
+    const pair = document.createElement('div');
+    pair.className = 'pair';
+    if (mode === 'both') {
+      pair.appendChild(makeTileCanvas(classicSkin, def, tileSize));
+      pair.appendChild(makeTileCanvas(v2Skin, def, tileSize));
+    } else {
+      pair.appendChild(makeTileCanvas(mode === 'v2' ? v2Skin : classicSkin, def, tileSize));
+    }
+    card.appendChild(pair);
+    card.insertAdjacentHTML('beforeend', `<div class="name">${def.name}</div><div class="meta">#${def.id} · ${def.family}${def.utility ? ' · util' : ` · HP ${def.hp}`}</div>`);
+    grid.appendChild(card);
+  }
+}
+
+let reloadT = 0;
+function ensureClassicAndRefresh() {
+  classicSkin.ensureAssets(() => {
+    if (reloadT) return;
+    reloadT = setTimeout(() => {
+      reloadT = 0;
+      cache.clearTiles();
+      if (mode !== 'v2') renderGrid();
+    }, 80);
+  });
+}
+
+function setMode(m) {
+  mode = m;
+  document.getElementById('mode-v2').classList.toggle('active', m === 'v2');
+  document.getElementById('mode-classic').classList.toggle('active', m === 'classic');
+  document.getElementById('mode-both').classList.toggle('active', m === 'both');
+  if (m !== 'v2') ensureClassicAndRefresh();
+  renderGrid();
+}
+
+document.getElementById('mode-v2').addEventListener('click', () => setMode('v2'));
+document.getElementById('mode-classic').addEventListener('click', () => setMode('classic'));
+document.getElementById('mode-both').addEventListener('click', () => setMode('both'));
+document.getElementById('size-sel').addEventListener('change', e => { tileSize = Number(e.target.value); renderGrid(); });
+famSel.addEventListener('change', e => { family = e.target.value; renderGrid(); });
+
+renderGrid();
+</script>
+</body>
+</html>

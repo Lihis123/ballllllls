@@ -3,12 +3,12 @@
 // consumes sim.events for particles/sound. Node tests import this directly.
 import { BLOCK_MAP } from './blocks.js';
 import { expandLoadout, ballTypeById } from './balls.js';
+import {
+  FIELD_W, FIELD_H, COLS, CELL, GRID_TOP,
+  getShape, resolveArenaWalls, clampInsideArena,
+} from './shapes.js';
 
-export const FIELD_W = 720;
-export const FIELD_H = 1000;
-export const COLS = 9;
-export const CELL = 80;
-export const GRID_TOP = 96;
+export { FIELD_W, FIELD_H, COLS, CELL, GRID_TOP };
 export const BALL_R = 9;
 export const BALL_SPEED = 640;
 export const SHOOTER = { x: FIELD_W / 2, y: 932 };
@@ -80,6 +80,7 @@ export function createSimulation(level, { seed = 1, loadout = null, allocation =
   const expanded = expandLoadout(level.burst, loadout ?? allocation);
   const sim = {
     level, seed, rng: mulberry32(seed * 7919 + level.id * 104729 + 13),
+    arena: getShape(level?.shape),
     time: 0, nextUid: 1, nextBallId: 1,
     blocks: [], balls: [], totalSpawned: 0,
     spawnTimer: 0, spawnSeq: 0, phase: 'aim', aimAngle: 0, result: null,
@@ -175,7 +176,10 @@ function burstSpawn(sim, cx, cy, baseVx, baseVy, spec, sourceBall, opts = {}) {
       const r = rotateVec(vx, vy, (made.length % 2 ? 6 : -6));
       vx = r.vx; vy = r.vy;
     }
-    const b = spawnBall(sim, cx + ox, cy + oy, vx, vy, {
+    const clamped = sim.arena
+      ? clampInsideArena(sim.arena, cx + ox, cy + oy, (opts.childType ? ballTypeById(opts.childType).radius : BALL_R))
+      : { x: cx + ox, y: cy + oy };
+    const b = spawnBall(sim, clamped.x, clamped.y, vx, vy, {
       dmgBonus: sourceBall ? (sourceBall.dmgBonus || 0) : 0,
       typeId: opts.childType || 'standard',
     });
@@ -456,8 +460,11 @@ function triggerPortal(sim, block, ball) {
   let tExit = Infinity;
   if (Math.abs(ux) > 1e-6) tExit = Math.min(tExit, (pair.w / 2 + R + 3) / Math.abs(ux));
   if (Math.abs(uy) > 1e-6) tExit = Math.min(tExit, (pair.h / 2 + R + 3) / Math.abs(uy));
-  ball.x = clamp(pair.cx + ux * tExit, R, FIELD_W - R);
-  ball.y = clamp(pair.cy + uy * tExit, BALL_R, FIELD_H + 40);
+  const clamped = sim.arena
+    ? clampInsideArena(sim.arena, pair.cx + ux * tExit, pair.cy + uy * tExit, R)
+    : { x: clamp(pair.cx + ux * tExit, R, FIELD_W - R), y: clamp(pair.cy + uy * tExit, BALL_R, FIELD_H + 40) };
+  ball.x = clamped.x;
+  ball.y = clamped.y;
   setBallVel(ball, ux * sp, uy * sp);
   ball.justBounced = true; // teleports count toward the anti-vertical-loop streak
   ball.portalCd.set(block.uid, sim.time + 0.65);
@@ -473,7 +480,10 @@ function triggerGate(sim, block, ball) {
   const clone = (vx, vy, ox = 0, oy = 0) => {
     // Clones keep the source ball's type (radius/effects) and total bonus;
     // one-shot effects already spent stay spent so gates can't re-arm them.
-    const c = spawnBall(sim, ball.x + ox, ball.y + oy, vx, vy,
+    const clamped = sim.arena
+      ? clampInsideArena(sim.arena, ball.x + ox, ball.y + oy, ball.r || BALL_R)
+      : { x: ball.x + ox, y: ball.y + oy };
+    const c = spawnBall(sim, clamped.x, clamped.y, vx, vy,
       { dmgBonus: ball.dmgBonus || 0, speedFactor: ball.speedFactor, typeId: ball.typeId });
     if (c) { c.splitUsed = !!ball.splitUsed; c.explosionUsed = !!ball.explosionUsed; }
     return c;
@@ -559,9 +569,13 @@ function stepBall(sim, ball, h) {
   const R = ball.r || BALL_R;
   const prevX = ball.x, prevY = ball.y;
   ball.x += ball.vx * h; ball.y += ball.vy * h;
-  if (ball.x < R) { ball.x = R; ball.vx = Math.abs(ball.vx); ball.bounces++; ball.justBounced = true; }
-  else if (ball.x > FIELD_W - R) { ball.x = FIELD_W - R; ball.vx = -Math.abs(ball.vx); ball.bounces++; ball.justBounced = true; }
-  if (ball.y < R) { ball.y = R; ball.vy = Math.abs(ball.vy); ball.bounces++; ball.justBounced = true; }
+  const wall = resolveArenaWalls(sim.arena || getShape(), ball, prevX, prevY, R);
+  if (wall.hit) {
+    normBall(ball);
+    ball.bounces++;
+    ball.justBounced = true;
+    ev(sim, { kind: 'wallBounce', x: ball.x, y: ball.y });
+  }
 
   // Forget tiles a piercer ball has finished phasing through (re-entry later
   // must bounce normally). Only tracked for piercer balls; plain pierce
@@ -815,6 +829,8 @@ export function simulate(level, angleDeg, { seed = 1, maxTime = 40, dt = 1 / 60,
 // effects (split/explode/status) do not change the first ball's own path.
 export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null, opts = {}) {
   const ballDef = ballTypeById(opts.ballType || opts.typeId);
+  const arena = getShape(opts.arena || opts.shape);
+  const maxDist = opts.maxDist != null ? opts.maxDist : Infinity;
   const R = ballDef.radius;
   const dmgPerHit = 1 + (ballDef.dmgBonus || 0);
   const pierceLimit = ballDef.pierceLimit || 0;
@@ -827,9 +843,43 @@ export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null,
   const pts = [{ x, y }];
   const h = 1 / 120;
   let bounces = 0, t = 0, vStreak = 0, portalHits = 0;
+  let traveled = 0;
+  let segOriginX = x, segOriginY = y;
   const portalCd = new Map();
   const pierced = new Set();
   const phaseThrough = new Set();
+  const normPrev = () => {
+    const sp = BALL_SPEED;
+    const m = Math.hypot(vx, vy) || 1;
+    vx = (vx / m) * sp; vy = (vy / m) * sp;
+    const minVy = 0.16 * sp;
+    if (Math.abs(vy) < minVy) {
+      const sign = vy < 0 ? -1 : 1;
+      vy = sign * minVy;
+      vx = Math.sign(vx || 1) * Math.sqrt(Math.max(sp * sp - vy * vy, 0));
+    }
+  };
+  const pushDist = (px, py, isJump = false) => {
+    if (isJump) {
+      pts.push({ x: px, y: py, jump: true });
+      segOriginX = px; segOriginY = py;
+      return false;
+    }
+    const segLen = Math.hypot(px - segOriginX, py - segOriginY);
+    if (traveled + segLen >= maxDist) {
+      const remain = Math.max(0, maxDist - traveled);
+      const frac = segLen > 1e-6 ? remain / segLen : 0;
+      const ex = segOriginX + (px - segOriginX) * frac;
+      const ey = segOriginY + (py - segOriginY) * frac;
+      pts.push({ x: ex, y: ey });
+      traveled = maxDist;
+      return true;
+    }
+    pts.push({ x: px, y: py });
+    traveled += segLen;
+    segOriginX = px; segOriginY = py;
+    return false;
+  };
   const overlaps = (px, py, b) => {
     const cxp = clamp(px, b.x, b.x + b.w), cyp = clamp(py, b.y, b.y + b.h);
     return (px - cxp) ** 2 + (py - cyp) ** 2 < R * R;
@@ -863,7 +913,11 @@ export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null,
   const damageClone = (b) => {
     const st = clone.get(b.uid);
     if (!st || !st.alive || b.utility) return;
-    if (info && !info.firstHit) { info.firstHit = b; info.firstHitPoint = { x, y }; }
+    if (info && !info.firstHit) {
+      info.firstHit = b;
+      info.firstHitPoint = { x, y };
+      info.firstHitDist = traveled + Math.hypot(x - segOriginX, y - segOriginY);
+    }
     let dmg = dmgPerHit;
     if (st.shield > 0) {
       const absorbed = Math.min(st.shield, dmg);
@@ -878,9 +932,13 @@ export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null,
     const prevX = x, prevY = y;
     x += vx * h; y += vy * h;
     let hit = false, isPortal = false;
-    if (x < R) { x = R; vx = Math.abs(vx); hit = true; }
-    else if (x > FIELD_W - R) { x = FIELD_W - R; vx = -Math.abs(vx); hit = true; }
-    if (y < R) { y = R; vy = Math.abs(vy); hit = true; }
+    const stBall = { x, y, vx, vy };
+    const wall = resolveArenaWalls(arena, stBall, prevX, prevY, R);
+    if (wall.hit) {
+      x = stBall.x; y = stBall.y; vx = stBall.vx; vy = stBall.vy;
+      normPrev();
+      hit = true;
+    }
     if (!hit) {
       for (const p of portals) {
         if (!overlaps(x, y, p)) continue;
@@ -903,16 +961,19 @@ export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null,
         let tExit = Infinity;
         if (Math.abs(ux) > 1e-6) tExit = Math.min(tExit, (pair.w / 2 + R + 3) / Math.abs(ux));
         if (Math.abs(uy) > 1e-6) tExit = Math.min(tExit, (pair.h / 2 + R + 3) / Math.abs(uy));
-        pts.push({ x: prevX, y: prevY });
-        x = clamp(pair.cx + ux * tExit, R, FIELD_W - R);
-        y = clamp(pair.cy + uy * tExit, BALL_R, FIELD_H + 40);
+        if (pushDist(prevX, prevY, false)) break;
+        const clamped = clampInsideArena(arena, pair.cx + ux * tExit, pair.cy + uy * tExit, R);
+        x = clamped.x; y = clamped.y;
         vx = ux * BALL_SPEED; vy = uy * BALL_SPEED;
+        normPrev();
+        pushDist(x, y, true);
         portalCd.set(p.uid, t + 0.65); portalCd.set(pair.uid, t + 0.65);
         portalHits++;
         hit = true; isPortal = true;
         break;
       }
     }
+    if (traveled >= maxDist) break;
     if (phaseThrough.size) {
       for (const uid of [...phaseThrough]) {
         const b = solid.find(s => s.uid === uid);
@@ -968,6 +1029,7 @@ export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null,
           if (!nx && !ny) { vx = -vx; vy = -vy; }
         }
         if (special) separate(nx, ny);
+        normPrev();
         if (nx < 0) x = ex0; else if (nx > 0) x = ex1;
         if (ny < 0) y = ey0; else if (ny > 0) y = ey1;
         damageClone(b);
@@ -975,11 +1037,17 @@ export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null,
         break;
       }
     }
-    if (y > FIELD_H + 20) { pts.push({ x, y: FIELD_H }); break; }
+    if (y > FIELD_H + 20) { pushDist(x, FIELD_H, false); break; }
     if (hit) {
-      if (!isPortal) applyStreak();
-      pts.push({ x, y });
+      if (!isPortal) {
+        applyStreak();
+        normPrev();
+        if (pushDist(x, y, false)) break;
+      }
       if (++bounces >= maxPoints) break;
+    } else if (traveled + Math.hypot(x - segOriginX, y - segOriginY) >= maxDist) {
+      pushDist(x, y, false);
+      break;
     }
   }
   return pts;

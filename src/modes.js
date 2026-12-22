@@ -188,7 +188,7 @@ export function validateForgeBoard(rows, { objectiveIndex = null } = {}) {
   };
 }
 
-export function forgeRowsToLevel(rows, { id = 9200, name = 'Forge Board', sub = 'Player-built board', burst = null } = {}) {
+export function forgeRowsToLevel(rows, { id = 9200, name = 'Forge Board', sub = 'Player-built board', burst = null, shape = 'gable-pinch' } = {}) {
   const norm = normalizeForgeRows(rows) || emptyForgeRows();
   const stats = forgeBoardStats(norm);
   return {
@@ -198,9 +198,49 @@ export function forgeRowsToLevel(rows, { id = 9200, name = 'Forge Board', sub = 
     hint: 'Built by a rival. One burst — make it count.',
     burst: burst != null ? Math.max(1, Math.floor(burst) || 1) : forgeBurstForHp(stats.hpTotal),
     solutionAngle: 0,
+    shape: shape || 'gable-pinch',
     rows: norm,
   };
 }
 
 export const forgeClearBonus = (attemptsOnStage) =>
   FORGE_CLEAR_BONUS_PER_UNUSED * Math.max(0, FORGE_MAX_ATTEMPTS - Math.max(1, Math.floor(attemptsOnStage) || 1));
+
+// Decide how retry / restart should behave across modes, especially during an
+// active or unresolved burst (before showResult() has run).
+export function resolveMidBurstRetry({
+  gameMode,
+  phase = 'aim',
+  simResult = null,
+  resultShown = false,
+  lives = GAUNTLET_LIVES,
+  stageAttempts = 0,
+  provingForge = false,
+  eliminated = false,
+} = {}) {
+  if (eliminated) return 'blocked';
+  if (gameMode === 'gauntlet' && lives <= 0) return 'blocked';
+  if (resultShown) {
+    if (gameMode === 'campaign') return 'reset';
+    if (simResult === 'win') return 'blocked';
+    if (gameMode === 'endless' || gameMode === 'endless-duel' || gameMode === 'score-rush') return 'blocked';
+    if (gameMode === 'forge-duel' && !provingForge && stageAttempts >= FORGE_MAX_ATTEMPTS) return 'blocked';
+    return 'reset';
+  }
+  if (phase === 'aim') return 'reset';
+  if (phase === 'done' && simResult === 'win') return 'flush-win';
+  if (gameMode === 'campaign') return 'reset';
+  if (gameMode === 'race' || gameMode === 'target-hunt' || (gameMode === 'forge-duel' && provingForge)) {
+    return 'reset-count-attempt';
+  }
+  if (gameMode === 'gauntlet') {
+    return lives > 1 ? 'forfeit-retry' : 'forfeit-end';
+  }
+  if (gameMode === 'forge-duel') {
+    return stageAttempts + 1 < FORGE_MAX_ATTEMPTS ? 'forfeit-retry' : 'forfeit-end';
+  }
+  if (gameMode === 'endless' || gameMode === 'endless-duel' || gameMode === 'score-rush') {
+    return 'forfeit-end';
+  }
+  return 'reset';
+}

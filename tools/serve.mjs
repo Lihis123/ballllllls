@@ -10,6 +10,7 @@ const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css',
   '.json': 'application/json', '.webmanifest': 'application/manifest+json',
   '.png': 'image/png', '.svg': 'image/svg+xml', '.md': 'text/markdown; charset=utf-8',
+  '.mp4': 'video/mp4', '.mp3': 'audio/mpeg',
 };
 createServer(async (req, res) => {
   try {
