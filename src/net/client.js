@@ -181,6 +181,7 @@ export class RaceClient {
         if (!this.intentionalClose && this.roomCode && this.reconnectAttempts < 5) {
           const delay = Math.min(4000, 600 * Math.pow(1.6, this.reconnectAttempts));
           this.reconnectAttempts += 1;
+          this.callbacks.onReconnecting?.(this.roomCode, this.reconnectAttempts);
           this.reconnectTimer = window.setTimeout(() => {
             if (!this.intentionalClose && this.roomCode) {
               this.openSocket(this.roomCode).catch(() => {});

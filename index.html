@@ -74,22 +74,35 @@
     <div class="panel menu-panel">
       <img class="logo logo-img" src="assets/game-logo.png" alt="BALLLLLLLS!">
       <div class="tagline">Aim carefully. Fire ONCE. Destroy them all.</div>
-      <p class="menu-desc">Every level is a single burst of bouncing balls. If any block survives, you fail. 100 block types — bombs, splitters, portals, gates, mirrors, bosses.</p>
-      <button id="btn-play" class="big-btn primary">▶ PLAY</button>
-      <button id="btn-multiplayer" class="big-btn race-cta">🏁 MULTIPLAYER <span class="cta-sub">1–4P · 6 MODES</span></button>
-      <div class="menu-row">
-        <button id="btn-modes" class="big-btn">★ GAME MODES</button>
-        <button id="btn-leaderboard" class="big-btn">🏆 HIGHSCORES</button>
+      <div id="menu-room-banner" class="menu-room-banner" hidden>
+        <div class="menu-room-info">
+          <span class="status-dot is-live" aria-hidden="true"></span>
+          <div class="menu-room-text">
+            <strong id="menu-room-title">In Room ----</strong>
+            <span id="menu-room-meta">Connected · Host · 1/4 players</span>
+          </div>
+        </div>
+        <div class="menu-room-actions">
+          <button id="btn-menu-room-open" type="button" class="mini-btn primary">OPEN LOBBY</button>
+          <button id="btn-menu-room-leave" type="button" class="mini-btn danger">LEAVE</button>
+        </div>
       </div>
-      <div class="menu-row">
+      <p class="menu-desc">One burst of bouncing balls. Clear every block or fail. 100 block types.</p>
+      <div class="menu-primary">
+        <button id="btn-play" class="big-btn primary">▶ PLAY</button>
+        <button id="btn-multiplayer" class="big-btn race-cta">🏁 MULTIPLAYER <span id="btn-mp-badge" class="cta-sub">1–4P · 6 MODES</span></button>
+      </div>
+      <div class="menu-grid">
+        <button id="btn-modes" class="big-btn">★ GAME MODES</button>
         <button id="btn-levels" class="big-btn">LEVELS</button>
         <button id="btn-endless" class="big-btn">ENDLESS</button>
+        <button id="btn-leaderboard" class="big-btn">🏆 HIGHSCORES</button>
       </div>
-      <div class="menu-row">
-        <button id="btn-how" class="big-btn small">HOW TO PLAY</button>
-        <button id="btn-blocks" class="big-btn small">100 BLOCKS</button>
-        <button id="btn-qr" class="big-btn small">QR CODE</button>
-        <button id="btn-settings" class="big-btn small">⚙ SETTINGS</button>
+      <div class="menu-util-grid">
+        <button id="btn-how" class="util-btn"><span class="util-ico" aria-hidden="true">?</span><span class="util-label">How to Play</span></button>
+        <button id="btn-blocks" class="util-btn"><span class="util-ico" aria-hidden="true">▦</span><span class="util-label">100 Blocks</span></button>
+        <button id="btn-qr" class="util-btn"><span class="util-ico" aria-hidden="true">⊞</span><span class="util-label">QR Code</span></button>
+        <button id="btn-settings" class="util-btn"><span class="util-ico" aria-hidden="true">⚙</span><span class="util-label">Settings</span></button>
       </div>
       <div id="menu-progress" class="menu-progress"></div>
     </div>
@@ -109,18 +122,30 @@
     <div class="panel list-panel">
       <div class="panel-head"><h2>How to Play</h2><button class="icon-btn close-btn" data-close>✕</button></div>
       <div class="howto">
-        <h3>The one rule</h3>
-        <p>You get <b>exactly one burst</b> per level. Aim with a drag (or the slider / arrow keys), watch the dotted aim guide, then hit <b>LAUNCH BURST</b>. Balls bounce off walls and blocks at direct angles. Destroy <b>every destructible block</b> — if one survives when the balls drain, the level fails.</p>
-        <h3>Pick your balls</h3>
-        <p>Before firing, click up to <b>3 ball types</b> in the <b>LOADOUT</b> panel: mix <b>Standard</b> balls with <b>Swarm</b> (tiny/fast), <b>Heavy</b> (3 damage), <b>Piercer</b> (through 3 blocks), <b>Explosive</b> tips, <b>Splitter</b> balls that birth extras, <b>Frost</b> chill (+2 damage taken) and <b>Ember</b> ignites. Selected types automatically alternate in order (1, 2, 3, 1, 2, 3…) to fill the level's point budget — costlier types fire fewer balls, and Standard-only is always legal.</p>
-        <h3>Chain the chaos</h3>
-        <p><b>Explosives</b> chain-detonate. <b>Splitters</b> birth extra balls when destroyed. <b>Gates</b> clone or empower passing balls. <b>Portals</b> teleport balls to their twin. <b>Mirrors &amp; deflectors</b> redirect shots. <b>Key Blocks</b> unlock Locked blocks. Elemental blocks burn, poison and zap. Expense of thinking beats expense of balls.</p>
-        <h3>Controls</h3>
-        <p>Drag on the field to aim · ← → fine aim · <b>Space</b> launch · <b>R</b> retry · <b>Esc</b> pause. Touch &amp; mouse fully supported. Speed button cycles 1×/2×/4×.</p>
-        <h3>Game modes</h3>
-        <p>From <b>GAME MODES</b> (or the multiplayer lobby): <b>Score Rush</b> — five boards, one burst each, partial destruction counts. <b>Gauntlet</b> — 3 lives across a ladder with a cut burst budget; the loadout is free unless the host locks it to a preset. <b>Target Hunt</b> — only the marked prize block (Idol / Crown / Core / Diamond…) must fall. <b>Endless Duel</b> — shared-seed descent, one fail ends it. <b>Forge Duel</b> — build a board in the Forge editor, prove you can beat it, then break rival boards.</p>
-        <h3>Winning notes</h3>
-        <p>Mirrors, portals and gates are indestructible utilities — they don't need destroying. Finish with burst balls unspent for ★★★. Your aim guide shows only the <i>first</i> ball's path; splitters and gates change everything after.</p>
+        <div class="howto-card">
+          <h3>The one rule</h3>
+          <p>You get <b>exactly one burst</b> per level. Aim with a drag (or the slider / arrow keys), watch the dotted aim guide, then hit <b>LAUNCH BURST</b>. Balls bounce off walls and blocks at direct angles. Destroy <b>every destructible block</b> — if one survives when the balls drain, the level fails.</p>
+        </div>
+        <div class="howto-card">
+          <h3>Pick your balls</h3>
+          <p>Before firing, click up to <b>3 ball types</b> in the <b>LOADOUT</b> panel: mix <b>Standard</b> balls with <b>Swarm</b> (tiny/fast), <b>Heavy</b> (3 damage), <b>Piercer</b> (through 3 blocks), <b>Explosive</b> tips, <b>Splitter</b> balls that birth extras, <b>Frost</b> chill (+2 damage taken) and <b>Ember</b> ignites. Selected types automatically alternate in order (1, 2, 3, 1, 2, 3…) to fill the level's point budget — costlier types fire fewer balls, and Standard-only is always legal.</p>
+        </div>
+        <div class="howto-card">
+          <h3>Chain the chaos</h3>
+          <p><b>Explosives</b> chain-detonate. <b>Splitters</b> birth extra balls when destroyed. <b>Gates</b> clone or empower passing balls. <b>Portals</b> teleport balls to their twin. <b>Mirrors &amp; deflectors</b> redirect shots. <b>Key Blocks</b> unlock Locked blocks. Elemental blocks burn, poison and zap.</p>
+        </div>
+        <div class="howto-card">
+          <h3>Controls</h3>
+          <p>Drag on the field to aim · <kbd>←</kbd> <kbd>→</kbd> fine aim · <kbd>Space</kbd> launch · <kbd>R</kbd> retry · <kbd>Esc</kbd> pause. Touch &amp; mouse fully supported. Speed button cycles 1×/2×/4×.</p>
+        </div>
+        <div class="howto-card">
+          <h3>Game modes</h3>
+          <p>From <b>GAME MODES</b> (or the multiplayer lobby): <b>Score Rush</b> — five boards, one burst each, partial destruction counts. <b>Gauntlet</b> — 3 lives across a ladder with a cut burst budget; the loadout is free unless the host locks it to a preset. <b>Target Hunt</b> — only the marked prize block must fall. <b>Endless Duel</b> — shared-seed descent, one fail ends it. <b>Forge Duel</b> — build a board, prove you can beat it, then break rival boards.</p>
+        </div>
+        <div class="howto-card">
+          <h3>Winning notes</h3>
+          <p>Mirrors, portals and gates are indestructible utilities — they don't need destroying. Finish with burst balls unspent for ★★★. Your aim guide shows only the <i>first</i> ball's path; splitters and gates change everything after.</p>
+        </div>
       </div>
     </div>
   </section>
@@ -144,29 +169,54 @@
       <p class="panel-note">Play solo here, or pick the same mode in the multiplayer lobby (1–4P).</p>
       <div class="mode-cards">
         <div class="mode-card">
-          <h3>Score Rush</h3>
-          <p>Five boards, one burst each — partial destruction still scores. Highest total wins.</p>
+          <div class="mode-card-head">
+            <span class="mode-tag">5 BOARDS · HIGH SCORE</span>
+            <h3>Score Rush</h3>
+          </div>
+          <div class="mode-card-body">
+            <p>Five boards, one burst each — partial destruction still scores. Highest total wins.</p>
+          </div>
           <button class="big-btn small solo-mode-btn" data-mode="score-rush">PLAY SOLO</button>
         </div>
         <div class="mode-card">
-          <h3>Gauntlet</h3>
-          <p>3 lives and a cut-down burst budget across a 10-board ladder. Failures cost hearts. Your loadout is free unless you lock it here.</p>
-          <label class="mode-check"><input type="checkbox" id="solo-gauntlet-lock"> Lock loadout to the Standard preset</label>
+          <div class="mode-card-head">
+            <span class="mode-tag">3 LIVES · 10 BOARDS</span>
+            <h3>Gauntlet</h3>
+          </div>
+          <div class="mode-card-body">
+            <p>3 lives and a cut-down burst budget across a 10-board ladder. Failures cost hearts. Your loadout is free unless you lock it here.</p>
+            <label class="mode-check"><input type="checkbox" id="solo-gauntlet-lock"> Lock loadout to the Standard preset</label>
+          </div>
           <button class="big-btn small solo-mode-btn" data-mode="gauntlet">PLAY SOLO</button>
         </div>
         <div class="mode-card">
-          <h3>Target Hunt</h3>
-          <p>Destroy the marked prize block (Idol, Crown, Core, Diamond…) — everything else is optional.</p>
+          <div class="mode-card-head">
+            <span class="mode-tag">PRIZE TARGET</span>
+            <h3>Target Hunt</h3>
+          </div>
+          <div class="mode-card-body">
+            <p>Destroy the marked prize block (Idol, Crown, Core, Diamond…) — everything else is optional.</p>
+          </div>
           <button class="big-btn small solo-mode-btn" data-mode="target-hunt">PLAY SOLO</button>
         </div>
         <div class="mode-card">
-          <h3>Endless Duel</h3>
-          <p>Shared daily seed, endless descent. One failed burst ends your run.</p>
+          <div class="mode-card-head">
+            <span class="mode-tag">DAILY SEED</span>
+            <h3>Endless Duel</h3>
+          </div>
+          <div class="mode-card-body">
+            <p>Shared daily seed, endless descent. One failed burst ends your run.</p>
+          </div>
           <button class="big-btn small solo-mode-btn" data-mode="endless-duel">PLAY SOLO</button>
         </div>
         <div class="mode-card">
-          <h3>Forge Duel</h3>
-          <p>Build a board inside an HP budget, prove you can beat it, then break rival boards.</p>
+          <div class="mode-card-head">
+            <span class="mode-tag">BUILD &amp; BREAK</span>
+            <h3>Forge Duel</h3>
+          </div>
+          <div class="mode-card-body">
+            <p>Build a board inside an HP budget, prove you can beat it, then break rival boards.</p>
+          </div>
           <button class="big-btn small solo-mode-btn" data-mode="forge-duel">PLAY SOLO</button>
         </div>
       </div>
@@ -258,33 +308,57 @@
   </section>
 
   <!-- MULTIPLAYER RACE LOBBY -->
-  <dialog id="dialog-race-lobby" class="race-dialog" aria-labelledby="race-lobby-heading">
+  <dialog id="dialog-race-lobby" class="race-dialog" data-room-state="idle" aria-labelledby="race-lobby-heading">
     <div class="race-dialog-inner">
       <div class="race-head">
         <div>
-          <p class="race-eyebrow">1–4 PLAYER RACE · CROSS-PLAY</p>
-          <h1 id="race-lobby-heading">Multiplayer Race</h1>
+          <p id="race-lobby-eyebrow" class="race-eyebrow">ONLINE MULTIPLAYER · 1–4 PLAYERS</p>
+          <h1 id="race-lobby-heading">Multiplayer</h1>
         </div>
         <div class="race-head-right">
-          <span id="race-room-badge" class="race-pill-badge" hidden>ROOM: ----</span>
-          <button id="btn-race-close" type="button" class="icon-btn close-btn" aria-label="Close race lobby">✕</button>
+          <span id="race-room-badge" class="race-pill-badge" data-status="idle">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="race-room-badge-text">Not in a room</span>
+          </span>
+          <button id="btn-race-close" type="button" class="icon-btn close-btn" aria-label="Close multiplayer" title="Close multiplayer">✕</button>
         </div>
       </div>
 
       <p id="race-error" class="race-error" role="alert" hidden></p>
 
       <div id="race-landing">
-        <div class="race-field">
-          <label for="race-name">Display Name</label>
-          <input id="race-name" type="text" maxlength="16" placeholder="Player" autocomplete="nickname">
+        <p id="race-invite-notice" class="race-invite-notice" hidden></p>
+
+        <div class="race-card">
+          <div class="race-field">
+            <label for="race-name">Display Name</label>
+            <input id="race-name" type="text" maxlength="16" placeholder="Player" autocomplete="nickname">
+          </div>
         </div>
 
-        <button id="btn-race-create" type="button" class="big-btn primary">CREATE ROOM</button>
+        <div class="race-card race-card-create">
+          <div class="race-card-head">
+            <h2>Create a New Room</h2>
+            <span class="race-section-note">Uses your last saved settings</span>
+          </div>
+          <div class="race-setup-preview">
+            <span id="race-last-setup-summary" class="race-setup-summary">Race · 10 levels · Campaign (Lv 1)</span>
+            <button id="btn-race-reset-defaults" type="button" class="link-btn" hidden>Reset defaults</button>
+          </div>
+          <button id="btn-race-create" type="button" class="big-btn primary">+ CREATE ROOM</button>
+        </div>
 
-        <div class="race-join-row">
-          <label for="race-join-code" class="visually-hidden">Room Code</label>
-          <input id="race-join-code" type="text" maxlength="4" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false">
-          <button id="btn-race-join" type="button" class="big-btn">JOIN ROOM</button>
+        <div class="race-divider" aria-hidden="true"><span>OR JOIN WITH CODE</span></div>
+
+        <div class="race-card">
+          <div class="race-card-head">
+            <h2>Join an Existing Room</h2>
+          </div>
+          <div class="race-join-row">
+            <label for="race-join-code" class="visually-hidden">Room Code</label>
+            <input id="race-join-code" type="text" maxlength="4" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false">
+            <button id="btn-race-join" type="button" class="big-btn">JOIN ROOM</button>
+          </div>
         </div>
 
         <details id="race-server-details" class="race-server-details">
@@ -302,13 +376,26 @@
       </div>
 
       <div id="race-room-view" hidden>
+        <div id="race-status-strip" class="race-status-strip">
+          <div class="race-status-left">
+            <span id="race-status-dot" class="status-dot is-live" aria-hidden="true"></span>
+            <span id="race-conn-label">Connected to Room ----</span>
+            <span id="race-ping-pill" class="race-ping-pill" hidden></span>
+          </div>
+          <span id="race-role-badge" class="race-badge is-host">HOST</span>
+        </div>
+
         <div class="race-code-banner">
           <div>
-            <span class="race-code-label">Share this code or invite link</span>
+            <span class="race-code-label">Room Code — share to invite friends</span>
             <div id="race-code-display" class="race-code-display">----</div>
             <span id="race-invite-url" class="visually-hidden"></span>
           </div>
           <div class="race-share-btns">
+            <span class="copy-wrap">
+              <button id="btn-race-copy-code" type="button" class="big-btn small" command="--copy" commandfor="race-code-display">Copy Code</button>
+              <span class="copy-tip" role="status"></span>
+            </span>
             <span class="copy-wrap">
               <button id="btn-race-copy" type="button" class="big-btn small" command="--copy" commandfor="race-invite-url">Copy Link</button>
               <span class="copy-tip" role="status"></span>
@@ -318,82 +405,95 @@
           </div>
         </div>
 
-        <div id="race-host-controls" class="race-host-controls">
-          <div class="race-field">
-            <label for="race-game-mode">Game Mode</label>
-            <select id="race-game-mode">
-              <option value="race" selected>Race — first to finish</option>
-              <option value="score-rush">Score Rush — highest score</option>
-              <option value="gauntlet">Gauntlet — 3 lives ladder</option>
-              <option value="target-hunt">Target Hunt — kill the target</option>
-              <option value="endless-duel">Endless Duel — deepest wins</option>
-              <option value="forge-duel">Forge Duel — build &amp; break</option>
-            </select>
+        <div class="race-card">
+          <div class="race-card-head">
+            <h2>Players <span id="race-player-count" class="race-section-pill">1/4</span></h2>
+            <span id="race-ready-summary" class="race-section-note"></span>
           </div>
-          <div id="race-budget-wrap" class="race-field" hidden>
-            <label for="race-budget-pct">Gauntlet Burst Budget</label>
-            <select id="race-budget-pct">
-              <option value="50">50% burst</option>
-              <option value="75" selected>75% burst</option>
-              <option value="100">100% burst</option>
-            </select>
-          </div>
-          <div id="race-loadout-wrap" class="race-field" hidden>
-            <label for="race-loadout-preset">Gauntlet Loadout Preset</label>
-            <select id="race-loadout-preset">
-              <option value="standard" selected>Standard</option>
-              <option value="balanced">Balanced</option>
-              <option value="swarm">Swarm</option>
-              <option value="heavy">Heavy</option>
-              <option value="piercer">Piercer</option>
-              <option value="explosive">Explosive</option>
-              <option value="splitter">Splitter</option>
-              <option value="frost">Frost</option>
-              <option value="ember">Ember</option>
-            </select>
-          </div>
-          <div id="race-lock-wrap" class="race-field" hidden>
-            <label for="race-lock-loadout">Loadout</label>
-            <label class="race-check"><input type="checkbox" id="race-lock-loadout"> Lock loadout to the preset above</label>
-          </div>
-          <div id="race-level-count-wrap" class="race-field">
-            <label for="race-level-count">Levels to Win</label>
-            <select id="race-level-count">
-              <option value="3">3 levels</option>
-              <option value="5">5 levels</option>
-              <option value="10" selected>10 levels</option>
-              <option value="15">15 levels</option>
-              <option value="20">20 levels</option>
-              <option value="30">30 levels</option>
-              <option value="50">50 levels</option>
-              <option value="100">100 levels</option>
-            </select>
-          </div>
-          <div id="race-course-mode-wrap" class="race-field">
-            <label for="race-course-mode">Level Set</label>
-            <select id="race-course-mode">
-              <option value="campaign">Campaign Sequential</option>
-              <option value="escalating">Escalating Mix</option>
-              <option value="random">Random Shuffle</option>
-            </select>
-          </div>
-          <div id="race-start-level-wrap" class="race-field">
-            <label for="race-start-level">Start Level (1–100)</label>
-            <input id="race-start-level" type="number" min="1" max="100" value="1">
-          </div>
-          <div id="race-seed-wrap" class="race-field" hidden>
-            <label for="race-seed">Seed (optional)</label>
-            <input id="race-seed" type="text" maxlength="32" placeholder="Random" autocomplete="off">
-          </div>
+          <ul id="race-player-list" class="race-player-list" role="list"></ul>
+          <p id="race-invite-hint" class="race-invite-hint" hidden></p>
         </div>
 
-        <ul id="race-player-list" class="race-player-list" role="list"></ul>
-        <p id="race-summary-note" class="panel-note"></p>
+        <div class="race-card">
+          <div class="race-card-head">
+            <h2>Match Settings</h2>
+            <span id="race-settings-role" class="race-section-pill">Saved for next game</span>
+          </div>
+          <div id="race-host-controls" class="race-host-controls">
+            <div class="race-field race-field-full">
+              <label for="race-game-mode">Game Mode</label>
+              <select id="race-game-mode">
+                <option value="race" selected>Race — first to finish</option>
+                <option value="score-rush">Score Rush — highest score</option>
+                <option value="gauntlet">Gauntlet — 3 lives ladder</option>
+                <option value="target-hunt">Target Hunt — kill the target</option>
+                <option value="endless-duel">Endless Duel — deepest wins</option>
+                <option value="forge-duel">Forge Duel — build &amp; break</option>
+              </select>
+            </div>
+            <div id="race-budget-wrap" class="race-field" hidden>
+              <label for="race-budget-pct">Gauntlet Burst Budget</label>
+              <select id="race-budget-pct">
+                <option value="50">50% burst</option>
+                <option value="75" selected>75% burst</option>
+                <option value="100">100% burst</option>
+              </select>
+            </div>
+            <div id="race-loadout-wrap" class="race-field" hidden>
+              <label for="race-loadout-preset">Gauntlet Loadout Preset</label>
+              <select id="race-loadout-preset">
+                <option value="standard" selected>Standard</option>
+                <option value="balanced">Balanced</option>
+                <option value="swarm">Swarm</option>
+                <option value="heavy">Heavy</option>
+                <option value="piercer">Piercer</option>
+                <option value="explosive">Explosive</option>
+                <option value="splitter">Splitter</option>
+                <option value="frost">Frost</option>
+                <option value="ember">Ember</option>
+              </select>
+            </div>
+            <div id="race-lock-wrap" class="race-field race-field-full" hidden>
+              <label for="race-lock-loadout">Loadout</label>
+              <label class="race-check"><input type="checkbox" id="race-lock-loadout"> Lock loadout to the preset above</label>
+            </div>
+            <div id="race-level-count-wrap" class="race-field">
+              <label for="race-level-count">Levels to Win</label>
+              <select id="race-level-count">
+                <option value="3">3 levels</option>
+                <option value="5">5 levels</option>
+                <option value="10" selected>10 levels</option>
+                <option value="15">15 levels</option>
+                <option value="20">20 levels</option>
+                <option value="30">30 levels</option>
+                <option value="50">50 levels</option>
+                <option value="100">100 levels</option>
+              </select>
+            </div>
+            <div id="race-course-mode-wrap" class="race-field">
+              <label for="race-course-mode">Level Set</label>
+              <select id="race-course-mode">
+                <option value="campaign">Campaign Sequential</option>
+                <option value="escalating">Escalating Mix</option>
+                <option value="random">Random Shuffle</option>
+              </select>
+            </div>
+            <div id="race-start-level-wrap" class="race-field race-field-full">
+              <label for="race-start-level">Start Level (1–100)</label>
+              <input id="race-start-level" type="number" min="1" max="100" value="1">
+            </div>
+            <div id="race-seed-wrap" class="race-field race-field-full" hidden>
+              <label for="race-seed">Seed (optional)</label>
+              <input id="race-seed" type="text" maxlength="32" placeholder="Random" autocomplete="off">
+            </div>
+          </div>
+          <p id="race-summary-note" class="race-summary-callout"></p>
+        </div>
 
         <div class="race-actions">
           <button id="btn-race-start" type="button" class="big-btn primary" hidden>START RACE</button>
           <button id="btn-race-ready" type="button" class="big-btn primary" hidden>READY</button>
-          <button id="btn-race-leave" type="button" class="big-btn">LEAVE ROOM</button>
+          <button id="btn-race-leave" type="button" class="big-btn danger">LEAVE ROOM</button>
         </div>
       </div>
     </div>
@@ -423,7 +523,7 @@
   </dialog>
 
   <!-- GLOBAL LEADERBOARD -->
-  <dialog id="dialog-leaderboard" class="race-dialog lb-dialog" aria-labelledby="lb-dialog-heading">
+  <dialog id="dialog-leaderboard" class="race-dialog lb-dialog" closedby="any" aria-labelledby="lb-dialog-heading">
     <div class="race-dialog-inner">
       <div class="race-head">
         <div>
@@ -462,7 +562,7 @@
   </dialog>
 
   <!-- QR CODE SHARE DIALOG -->
-  <dialog id="dialog-qr" class="race-dialog qr-dialog" aria-labelledby="qr-dialog-heading">
+  <dialog id="dialog-qr" class="race-dialog qr-dialog" closedby="any" aria-labelledby="qr-dialog-heading">
     <div class="race-dialog-inner">
       <div class="race-head">
         <div>

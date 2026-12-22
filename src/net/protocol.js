@@ -21,6 +21,16 @@ export const GAME_MODE_LABELS = {
 // Mirrors PRESETS ids in src/balls.js (asserted in tests).
 export const LOADOUT_PRESET_IDS = ['standard', 'balanced', 'swarm', 'heavy', 'piercer', 'explosive', 'splitter', 'frost', 'ember'];
 export const GAUNTLET_BUDGET_OPTIONS = [50, 75, 100];
+export const DEFAULT_GAME_CONFIG = Object.freeze({
+  gameMode: 'race',
+  levelCount: DEFAULT_RACE_LEVELS,
+  courseMode: 'campaign',
+  startLevel: 1,
+  seedRaw: '',
+  budgetPct: 75,
+  loadoutPreset: 'standard',
+  lockLoadout: false,
+});
 export const PLAYER_COLORS = ['#5ce1ff', '#ffd23f', '#ff6b9d', '#63f5b2'];
 export const DEFAULT_RACE_SERVER_URL = 'https://ballllllls-race.ville-mannermaa.workers.dev';
 export const PUBLIC_GAME_URL = 'https://lihis123.github.io/ballllllls/';
@@ -45,6 +55,70 @@ export function sanitizePlayerName(raw, fallback = 'Player') {
   if (typeof raw !== 'string') return fallback;
   const cleaned = raw.replace(/\s+/g, ' ').trim().slice(0, 16);
   return cleaned || fallback;
+}
+
+export function sanitizeGameConfig(raw = {}) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const gameMode = GAME_MODES.includes(src.gameMode) ? src.gameMode : DEFAULT_GAME_CONFIG.gameMode;
+  const levelCount = clampInt(src.levelCount, MIN_RACE_LEVELS, MAX_RACE_LEVELS, DEFAULT_GAME_CONFIG.levelCount);
+  const courseMode = COURSE_MODES.includes(src.courseMode) ? src.courseMode : DEFAULT_GAME_CONFIG.courseMode;
+  const startLevel = clampInt(src.startLevel, 1, TOTAL_CAMPAIGN_LEVELS, DEFAULT_GAME_CONFIG.startLevel);
+  const seedRaw = typeof src.seedRaw === 'string' ? src.seedRaw.trim().slice(0, 32) : DEFAULT_GAME_CONFIG.seedRaw;
+  const rawBudget = Number(src.budgetPct);
+  const budgetPct = GAUNTLET_BUDGET_OPTIONS.includes(rawBudget) ? rawBudget : DEFAULT_GAME_CONFIG.budgetPct;
+  const loadoutPreset = LOADOUT_PRESET_IDS.includes(src.loadoutPreset)
+    ? src.loadoutPreset
+    : DEFAULT_GAME_CONFIG.loadoutPreset;
+  const lockLoadout = typeof src.lockLoadout === 'boolean' ? src.lockLoadout : DEFAULT_GAME_CONFIG.lockLoadout;
+  return { gameMode, levelCount, courseMode, startLevel, seedRaw, budgetPct, loadoutPreset, lockLoadout };
+}
+
+export function isDefaultGameConfig(raw = {}) {
+  const cfg = sanitizeGameConfig(raw);
+  return cfg.gameMode === DEFAULT_GAME_CONFIG.gameMode
+    && cfg.levelCount === DEFAULT_GAME_CONFIG.levelCount
+    && cfg.courseMode === DEFAULT_GAME_CONFIG.courseMode
+    && cfg.startLevel === DEFAULT_GAME_CONFIG.startLevel
+    && cfg.seedRaw === DEFAULT_GAME_CONFIG.seedRaw
+    && cfg.budgetPct === DEFAULT_GAME_CONFIG.budgetPct
+    && cfg.loadoutPreset === DEFAULT_GAME_CONFIG.loadoutPreset
+    && cfg.lockLoadout === DEFAULT_GAME_CONFIG.lockLoadout;
+}
+
+export function formatGameConfigSummary(raw = {}) {
+  const cfg = sanitizeGameConfig(raw);
+  const gmLabel = GAME_MODE_LABELS[cfg.gameMode] || 'Race';
+  if (cfg.gameMode === 'endless-duel') return `${gmLabel} · Shared seed`;
+  if (cfg.gameMode === 'forge-duel') return `${gmLabel} · Build & break`;
+
+  const courseLabel = {
+    campaign: 'Campaign',
+    escalating: 'Escalating',
+    random: 'Random',
+  }[cfg.courseMode] || 'Campaign';
+  const lvlWord = cfg.levelCount === 1 ? 'level' : 'levels';
+  const parts = [gmLabel, `${cfg.levelCount} ${lvlWord}`];
+
+  if (cfg.gameMode === 'gauntlet') {
+    parts.push(`${cfg.budgetPct}% burst`);
+    if (cfg.lockLoadout) {
+      const presetLabel = cfg.loadoutPreset.charAt(0).toUpperCase() + cfg.loadoutPreset.slice(1);
+      parts.push(`Locked: ${presetLabel}`);
+    } else {
+      parts.push('Free loadout');
+    }
+    return parts.join(' · ');
+  }
+
+  if (cfg.courseMode === 'campaign' && cfg.gameMode !== 'target-hunt') {
+    parts.push(`${courseLabel} (Lv ${cfg.startLevel})`);
+  } else {
+    parts.push(courseLabel);
+  }
+  if (cfg.courseMode !== 'campaign' && cfg.seedRaw) {
+    parts.push(`Seed "${cfg.seedRaw}"`);
+  }
+  return parts.join(' · ');
 }
 
 export function hashSeedString(seedRaw, fallbackSeed = 1) {

@@ -30,7 +30,8 @@ import {
   submitLeaderboardScore,
 } from './net/leaderboardClient.js';
 import {
-  DEFAULT_RACE_SERVER_URL, PUBLIC_GAME_URL, GAME_MODES, GAME_MODE_LABELS, formatRaceTime, formatRaceTimePrecise,
+  DEFAULT_RACE_SERVER_URL, DEFAULT_GAME_CONFIG, PUBLIC_GAME_URL, GAME_MODES, GAME_MODE_LABELS,
+  formatRaceTime, formatRaceTimePrecise, formatGameConfigSummary, isDefaultGameConfig, sanitizeGameConfig,
   normalizeRoomCode, sanitizePlayerName, sortModeStandings, sortRaceStandings,
 } from './net/protocol.js';
 import { renderQrSvg } from './qr.js';
@@ -54,10 +55,11 @@ const store = {
 const progress = Object.assign({ unlocked: 1, stars: {}, scores: {} }, store.get('bbb_progress', {}));
 const savedSettings = store.get('bbb_settings', {});
 const settings = Object.assign(
-  { sound: true, speedIdx: 0, loadout: null, playerName: '' },
+  { sound: true, speedIdx: 0, loadout: null, playerName: '', soloGauntletLock: false, lastGameConfig: null },
   savedSettings,
   sanitizeGraphicsSettings(savedSettings),
 );
+settings.lastGameConfig = sanitizeGameConfig(savedSettings.lastGameConfig);
 const fpsOverride = new URLSearchParams(location.search).get('fps') === '1';
 const governor = new QualityGovernor({ mode: settings.quality });
 const renderCache = new RenderCache();
@@ -327,6 +329,8 @@ let sim = null, currentLevel = null, mode = 'campaign', endlessDepth = 1, banked
 let aimAngle = 0, paused = false, resultShown = false, resultTimer = -1;
 let screen = 'menu'; // 'menu' | 'game'
 let raceRoom = null, raceStageIndex = 0, raceStageAttempts = 0, raceActiveStartedAt = null;
+let raceConnState = 'idle'; // 'idle' | 'connecting' | 'in-room' | 'reconnecting'
+let pendingCreateConfig = null;
 let racePulseIds = new Map(); // playerId -> expireMs
 let lastLiveMsg = '';
 // New game modes (solo sessions + client mirrors of multiplayer mode state).
@@ -941,19 +945,42 @@ function gotoMenu() {
   resetSim(LEVELS[Math.min(progress.unlocked - 1, LEVELS.length - 1)] || LEVELS[0]);
   refreshMenuProgress();
 }
+function leaveRoomIfIdleInLobby() {
+  if (raceRoom && raceRoom.status === 'LOBBY') {
+    exitSpectate();
+    spectateContexts.clear();
+    raceClient.leaveRoom();
+    raceRoom = null;
+    raceConnState = 'idle';
+    pendingCreateConfig = null;
+    setRoomUrlParam(null);
+    closeRaceLobby();
+    syncMultiplayerChrome();
+  }
+}
+function syncSoloModeSettingsUI() {
+  const el = $('solo-gauntlet-lock');
+  if (el) el.checked = Boolean(settings.soloGauntletLock);
+}
+$('solo-gauntlet-lock')?.addEventListener('change', e => {
+  settings.soloGauntletLock = e.target.checked;
+  saveSettings();
+});
 $('btn-play').addEventListener('click', () => {
   AudioSys.ensure();
+  leaveRoomIfIdleInLobby();
   const lvl = levelById(Math.min(progress.unlocked, LEVELS.length)) || LEVELS[0];
   startLevel(lvl);
 });
 $('btn-levels').addEventListener('click', () => { buildLevelGrid(); openScreen('screen-levels'); });
 $('btn-endless').addEventListener('click', () => {
   AudioSys.ensure();
+  leaveRoomIfIdleInLobby();
   const seed = (Date.now() % 100000) + 1;
   const lvl = generateEndless(seed); lvl._endless = true; lvl._seed = seed;
   startLevel(lvl, 'endless');
 });
-$('btn-modes').addEventListener('click', () => { AudioSys.ensure(); openScreen('screen-modes'); });
+$('btn-modes').addEventListener('click', () => { AudioSys.ensure(); syncSoloModeSettingsUI(); openScreen('screen-modes'); });
 $('btn-leaderboard').addEventListener('click', () => { AudioSys.ensure(); openLeaderboard(); });
 document.querySelectorAll('.solo-mode-btn').forEach(b => {
   b.addEventListener('click', () => startSoloMode(b.dataset.mode));
@@ -1172,12 +1199,13 @@ function loadSoloStage() {
 
 function startSoloMode(gm) {
   AudioSys.ensure();
+  leaveRoomIfIdleInLobby();
   if (gm === 'forge-duel') { startSoloForge(); return; }
   const seed = (Date.now() % 100000) + 1;
   soloSession = {
     gameMode: gm, stageIndex: 0, levelIds: [], score: 0, clears: 0,
     lives: GAUNTLET_LIVES, budgetPct: GAUNTLET_DEFAULT_BUDGET_PCT, loadoutPreset: 'standard',
-    lockLoadout: gm === 'gauntlet' ? Boolean(document.getElementById('solo-gauntlet-lock')?.checked) : false,
+    lockLoadout: gm === 'gauntlet' ? Boolean(settings.soloGauntletLock) : false,
     seed: gm === 'endless-duel' ? dailySeed() : seed, depth: 1,
   };
   if (gm === 'score-rush') soloSession.levelIds = buildSoloStages(gm, { levelCount: 5, seed });
@@ -1503,7 +1531,7 @@ function buildLevelGrid() {
     btn.innerHTML = locked
       ? `<span class="lvl-lock">🔒</span><span class="lvl-num">${l.id}</span><span class="lvl-name">Locked</span>`
       : `<span class="lvl-num">${l.id}</span><span class="lvl-name">${l.name}</span><span class="lvl-stars">${'★'.repeat(stars)}${'<span style="opacity:.3">★</span>'.repeat(3 - stars)}</span>`;
-    if (!locked) btn.addEventListener('click', () => { AudioSys.ensure(); startLevel(l); });
+    if (!locked) btn.addEventListener('click', () => { AudioSys.ensure(); leaveRoomIfIdleInLobby(); startLevel(l); });
     grid.appendChild(btn);
   }
 }
@@ -2416,17 +2444,145 @@ function setRaceError(msg) {
   else { el.hidden = false; el.textContent = msg; }
 }
 
+function refreshCreateConfigPreview() {
+  const summaryEl = $('race-last-setup-summary');
+  const resetBtn = $('btn-race-reset-defaults');
+  if (summaryEl) summaryEl.textContent = formatGameConfigSummary(settings.lastGameConfig);
+  if (resetBtn) resetBtn.hidden = isDefaultGameConfig(settings.lastGameConfig);
+}
+
+function syncMultiplayerChrome() {
+  const dlg = $('dialog-race-lobby');
+  const state = raceConnState;
+  if (dlg) dlg.dataset.roomState = state;
+
+  const eyebrow = $('race-lobby-eyebrow');
+  const heading = $('race-lobby-heading');
+  const badge = $('race-room-badge');
+  const badgeText = $('race-room-badge-text');
+  const closeBtn = $('btn-race-close');
+  const statusDot = $('race-status-dot');
+  const connLabel = $('race-conn-label');
+  const pingPill = $('race-ping-pill');
+  const roleBadge = $('race-role-badge');
+
+  const inRoom = Boolean(raceRoom);
+  const code = raceRoom?.roomCode || raceClient.roomCode || '----';
+  const meId = raceClient.playerId;
+  const isHost = Boolean(inRoom && meId && raceRoom.hostId === meId);
+
+  if (badge) {
+    badge.dataset.status = state;
+    const badgeDot = badge.querySelector('.status-dot');
+    if (badgeDot) {
+      badgeDot.className = 'status-dot'
+        + (state === 'in-room' ? ' is-live' : (state === 'connecting' || state === 'reconnecting') ? ' is-warn' : '');
+    }
+  }
+
+  if (state === 'in-room' && inRoom) {
+    if (eyebrow) eyebrow.textContent = 'IN MULTIPLAYER ROOM · LIVE';
+    if (heading) heading.textContent = `Room ${code}`;
+    if (badgeText) badgeText.textContent = `In room ${code}`;
+    if (closeBtn) {
+      closeBtn.setAttribute('aria-label', 'Hide lobby and stay in room');
+      closeBtn.title = 'Hide lobby (you stay in the room)';
+    }
+    if (statusDot) statusDot.className = 'status-dot is-live';
+    if (connLabel) connLabel.textContent = `Connected to Room ${code}`;
+    if (roleBadge) {
+      roleBadge.textContent = isHost ? 'HOST' : 'GUEST';
+      roleBadge.className = 'race-badge ' + (isHost ? 'is-host' : 'is-ready');
+    }
+  } else if (state === 'reconnecting') {
+    if (eyebrow) eyebrow.textContent = 'MULTIPLAYER · RECONNECTING';
+    if (heading) heading.textContent = `Room ${code}`;
+    if (badgeText) badgeText.textContent = 'Reconnecting…';
+    if (statusDot) statusDot.className = 'status-dot is-warn';
+    if (connLabel) connLabel.textContent = `Reconnecting to Room ${code}…`;
+  } else if (state === 'connecting') {
+    if (eyebrow) eyebrow.textContent = 'ONLINE MULTIPLAYER · 1–4 PLAYERS';
+    if (heading) heading.textContent = 'Multiplayer';
+    if (badgeText) badgeText.textContent = 'Connecting…';
+    if (closeBtn) {
+      closeBtn.setAttribute('aria-label', 'Close multiplayer');
+      closeBtn.title = 'Close multiplayer';
+    }
+  } else {
+    if (eyebrow) eyebrow.textContent = 'ONLINE MULTIPLAYER · 1–4 PLAYERS';
+    if (heading) heading.textContent = 'Multiplayer';
+    if (badgeText) badgeText.textContent = 'Not in a room';
+    if (closeBtn) {
+      closeBtn.setAttribute('aria-label', 'Close multiplayer');
+      closeBtn.title = 'Close multiplayer';
+    }
+    if (pingPill) pingPill.hidden = true;
+  }
+
+  if (pingPill) {
+    if (inRoom && raceClient.rttMs > 0) {
+      pingPill.textContent = `${raceClient.rttMs} ms`;
+      pingPill.hidden = false;
+    } else {
+      pingPill.hidden = true;
+    }
+  }
+
+  // Main menu persistent room banner & CTA badge
+  const banner = $('menu-room-banner');
+  const mpBadge = $('btn-mp-badge');
+  if (banner) {
+    if (inRoom) {
+      banner.hidden = false;
+      const statusLabel = state === 'reconnecting' ? 'Reconnecting…' : 'Connected';
+      const gmLabel = GAME_MODE_LABELS[raceRoom.config?.gameMode || 'race'] || 'Race';
+      const roleLabel = isHost ? 'Host' : 'Guest';
+      $('menu-room-title').textContent = `In Room ${raceRoom.roomCode} · ${gmLabel}`;
+      $('menu-room-meta').textContent = `${statusLabel} · ${roleLabel} · ${raceRoom.players.length}/${raceRoom.maxPlayers} players`;
+    } else {
+      banner.hidden = true;
+    }
+  }
+  if (mpBadge) {
+    if (inRoom) {
+      mpBadge.textContent = `● ROOM ${raceRoom.roomCode}`;
+      mpBadge.classList.add('is-live');
+    } else {
+      mpBadge.textContent = '1–4P · 6 MODES';
+      mpBadge.classList.remove('is-live');
+    }
+  }
+}
+
 function openRaceLobby({ prefillCode = '', keepRoom = false } = {}) {
   AudioSys.ensure();
   setRaceError(null);
   $('race-name').value = settings.playerName || '';
   $('race-server-url').value = raceClient.getServerUrl();
   if (prefillCode) $('race-join-code').value = prefillCode.toUpperCase().slice(0, 4);
+  refreshCreateConfigPreview();
+
+  const inviteNotice = $('race-invite-notice');
+  if (inviteNotice) {
+    const cleanInvite = normalizeRoomCode(prefillCode);
+    if (cleanInvite && !raceRoom) {
+      inviteNotice.textContent = `Invite link for room ${cleanInvite} — click Join Room to enter.`;
+      inviteNotice.hidden = false;
+    } else {
+      inviteNotice.hidden = true;
+    }
+  }
+
+  if (raceRoom && (keepRoom || raceRoom.status === 'LOBBY')) {
+    renderRaceLobby(raceRoom);
+    return;
+  }
   if (!keepRoom && !raceRoom) {
     $('race-landing').hidden = false;
     $('race-room-view').hidden = true;
-    $('race-room-badge').hidden = true;
+    raceConnState = 'idle';
   }
+  syncMultiplayerChrome();
   const dlg = $('dialog-race-lobby');
   if (!dlg.open) dlg.showModal();
 }
@@ -2448,6 +2604,8 @@ function leaveRaceToMenu() {
   spectateContexts.clear();
   raceClient.leaveRoom();
   raceRoom = null;
+  raceConnState = 'idle';
+  pendingCreateConfig = null;
   provingForge = false;
   forgeWaiting = false;
   forgeIsMultiplayer = false;
@@ -2462,6 +2620,7 @@ function leaveRaceToMenu() {
   closeRaceFinish();
   $('btn-result-menu').textContent = 'MENU';
   mode = 'campaign';
+  syncMultiplayerChrome();
   gotoMenu();
 }
 
@@ -2469,11 +2628,12 @@ function renderRaceLobby(room) {
   const meId = raceClient.playerId;
   const isHost = Boolean(meId && room.hostId === meId);
   const me = room.players.find(p => p.id === meId);
+  if (raceConnState !== 'reconnecting') raceConnState = 'in-room';
 
   $('race-landing').hidden = true;
   $('race-room-view').hidden = false;
-  $('race-room-badge').hidden = false;
-  $('race-room-badge').textContent = `ROOM: ${room.roomCode}`;
+  const inviteNotice = $('race-invite-notice');
+  if (inviteNotice) inviteNotice.hidden = true;
   $('race-code-display').textContent = room.roomCode;
   $('race-invite-url').textContent = getInviteUrl(room.roomCode);
 
@@ -2486,7 +2646,14 @@ function renderRaceLobby(room) {
   const presetSel = $('race-loadout-preset');
   const lockChk = $('race-lock-loadout');
   const gm = room.config.gameMode || 'race';
-  lvlSel.value = String(room.config.levelCount);
+  const lvlStr = String(room.config.levelCount);
+  if (![...lvlSel.options].some(o => o.value === lvlStr)) {
+    const opt = document.createElement('option');
+    opt.value = lvlStr;
+    opt.textContent = `${lvlStr} level${room.config.levelCount === 1 ? '' : 's'}`;
+    lvlSel.appendChild(opt);
+  }
+  lvlSel.value = lvlStr;
   modeSel.value = room.config.courseMode;
   startInp.value = String(room.config.startLevel);
   gmSel.value = gm;
@@ -2513,11 +2680,16 @@ function renderRaceLobby(room) {
   $('race-loadout-wrap').hidden = gm !== 'gauntlet';
   $('race-lock-wrap').hidden = gm !== 'gauntlet';
 
+  const countPill = $('race-player-count');
+  if (countPill) countPill.textContent = `${room.players.length}/${room.maxPlayers}`;
+  const settingsRole = $('race-settings-role');
+  if (settingsRole) settingsRole.textContent = isHost ? 'Saved for next game' : 'Host controls';
+
   const list = $('race-player-list');
   list.replaceChildren();
   for (const p of room.players) {
     const li = document.createElement('li');
-    li.className = 'race-player-row';
+    li.className = 'race-player-row' + (p.id === meId ? ' is-me' : '');
     const left = document.createElement('div');
     left.className = 'race-player-left';
     const dot = document.createElement('span');
@@ -2542,6 +2714,17 @@ function renderRaceLobby(room) {
     list.appendChild(li);
   }
 
+  const inviteHint = $('race-invite-hint');
+  if (inviteHint) {
+    if (room.players.length === 1) {
+      inviteHint.textContent = `You can start solo now, or share code ${room.roomCode} for up to ${room.maxPlayers} players.`;
+      inviteHint.hidden = false;
+    } else {
+      inviteHint.hidden = true;
+    }
+  }
+
+  const readySummary = $('race-ready-summary');
   const modeLabel = { campaign: 'Campaign sequential', escalating: 'Escalating mix', random: 'Random shuffle' }[room.config.courseMode] || 'Campaign';
   const gmLabel = GAME_MODE_LABELS[gm] || 'Race';
   const n = room.config.levelCount;
@@ -2561,8 +2744,12 @@ function renderRaceLobby(room) {
     startBtn.hidden = false;
     readyBtn.hidden = true;
     const guests = room.players.filter(p => !p.isHost && p.connected);
+    const readyGuests = guests.filter(p => p.ready).length;
     const allReady = guests.every(p => p.ready);
     const onlineCount = room.players.filter(p => p.connected).length;
+    if (readySummary) {
+      readySummary.textContent = guests.length ? `${readyGuests}/${guests.length} guests ready` : 'Solo ready';
+    }
     startBtn.disabled = !allReady;
     const startVerb = gm === 'forge-duel' ? 'START FORGING' : `START ${gmLabel.toUpperCase()}`;
     startBtn.textContent = allReady ? `${startVerb} (${onlineCount}P)` : 'WAITING FOR READY…';
@@ -2570,8 +2757,12 @@ function renderRaceLobby(room) {
     startBtn.hidden = true;
     readyBtn.hidden = false;
     readyBtn.textContent = me?.ready ? 'UNREADY' : 'READY';
+    if (readySummary) {
+      readySummary.textContent = me?.ready ? 'Waiting for host to start' : 'Click Ready when set';
+    }
   }
 
+  syncMultiplayerChrome();
   closeRaceFinish();
   const dlg = $('dialog-race-lobby');
   if (!dlg.open) dlg.showModal();
@@ -2762,6 +2953,19 @@ const raceClient = new RaceClient({
   onWelcome: (playerId, roomCode) => {
     setRaceError(null);
     setRoomUrlParam(roomCode);
+    raceConnState = 'in-room';
+    if (pendingCreateConfig) {
+      const cfg = pendingCreateConfig;
+      pendingCreateConfig = null;
+      if (!isDefaultGameConfig(cfg)) {
+        raceClient.updateLobby(cfg);
+      }
+    }
+    syncMultiplayerChrome();
+  },
+  onReconnecting: () => {
+    raceConnState = 'reconnecting';
+    syncMultiplayerChrome();
   },
   onRoomState: (room, event) => {
     raceRoom = room;
@@ -2859,31 +3063,63 @@ const raceClient = new RaceClient({
   onDisconnect: (reason) => {
     exitSpectate();
     spectateContexts.clear();
+    const wasInGame = mode === 'race' || mode === 'forge-duel';
+    pendingCreateConfig = null;
+    raceRoom = null;
+    raceActiveStartedAt = null;
+    raceConnState = 'idle';
+    setRoomUrlParam(null);
+    $('race-landing').hidden = false;
+    $('race-room-view').hidden = true;
+    syncMultiplayerChrome();
     setRaceError(reason || 'Connection lost.');
-    if (mode === 'race' || mode === 'forge-duel') {
+    if (wasInGame) {
+      provingForge = false;
+      mode = 'campaign';
+      gotoMenu();
       openRaceLobby({ keepRoom: false });
-      $('race-landing').hidden = false;
-      $('race-room-view').hidden = true;
-      $('race-room-badge').hidden = true;
+      setRaceError(reason || 'Connection lost.');
     }
   },
-  onPingUpdate: () => { if (mode === 'race') updateRaceClock(); },
+  onPingUpdate: () => {
+    if (mode === 'race') updateRaceClock();
+    syncMultiplayerChrome();
+  },
 });
 
 // Wire lobby UI controls
 function savePlayerName() {
   settings.playerName = sanitizePlayerName($('race-name').value, '');
   saveSettings();
+  if ($('lb-name')) $('lb-name').value = settings.playerName;
+}
+function hostUpdateLobby(patch) {
+  if (raceRoom && raceClient.playerId && raceRoom.hostId === raceClient.playerId) {
+    settings.lastGameConfig = sanitizeGameConfig({ ...settings.lastGameConfig, ...patch });
+    saveSettings();
+    refreshCreateConfigPreview();
+  }
+  raceClient.updateLobby(patch);
 }
 function applyServerInput() {
   const val = $('race-server-url').value.trim();
   raceClient.setServerUrl(val || DEFAULT_RACE_SERVER_URL);
 }
-$('btn-multiplayer').addEventListener('click', () => openRaceLobby());
-$('btn-race-close').addEventListener('click', () => {
-  if (raceRoom) leaveRaceToMenu(); else closeRaceLobby();
+$('race-name').addEventListener('change', savePlayerName);
+$('race-name').addEventListener('blur', savePlayerName);
+$('race-join-code').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); $('btn-race-join').click(); }
 });
-$('btn-race-back').addEventListener('click', () => closeRaceLobby());
+$('btn-race-reset-defaults').addEventListener('click', () => {
+  settings.lastGameConfig = { ...DEFAULT_GAME_CONFIG };
+  saveSettings();
+  refreshCreateConfigPreview();
+});
+$('btn-multiplayer').addEventListener('click', () => openRaceLobby());
+$('btn-menu-room-open').addEventListener('click', () => openRaceLobby({ keepRoom: true }));
+$('btn-menu-room-leave').addEventListener('click', leaveRaceToMenu);
+$('btn-race-close').addEventListener('click', closeRaceLobby);
+$('btn-race-back').addEventListener('click', closeRaceLobby);
 $('btn-race-server-reset').addEventListener('click', () => {
   $('race-server-url').value = DEFAULT_RACE_SERVER_URL;
   raceClient.setServerUrl(DEFAULT_RACE_SERVER_URL);
@@ -2895,12 +3131,18 @@ $('btn-race-create').addEventListener('click', async () => {
   applyServerInput();
   const btn = $('btn-race-create');
   btn.disabled = true; btn.textContent = 'CREATING…';
+  pendingCreateConfig = sanitizeGameConfig(settings.lastGameConfig);
+  raceConnState = 'connecting';
+  syncMultiplayerChrome();
   try {
     await raceClient.createRoom(settings.playerName || 'Player');
   } catch (err) {
+    pendingCreateConfig = null;
+    raceConnState = raceRoom ? 'in-room' : 'idle';
+    syncMultiplayerChrome();
     setRaceError(err?.message || 'Could not create room.');
   } finally {
-    btn.disabled = false; btn.textContent = 'CREATE ROOM';
+    btn.disabled = false; btn.textContent = '+ CREATE ROOM';
   }
 });
 $('btn-race-join').addEventListener('click', async () => {
@@ -2912,22 +3154,31 @@ $('btn-race-join').addEventListener('click', async () => {
   if (!code) { setRaceError('Enter a valid 4-character room code.'); $('race-join-code').focus(); return; }
   const btn = $('btn-race-join');
   btn.disabled = true; btn.textContent = 'JOINING…';
+  pendingCreateConfig = null;
+  raceConnState = 'connecting';
+  syncMultiplayerChrome();
   try {
     await raceClient.joinRoom(code, settings.playerName || 'Player');
   } catch (err) {
+    raceConnState = raceRoom ? 'in-room' : 'idle';
+    syncMultiplayerChrome();
     setRaceError(err?.message || 'Could not join room.');
   } finally {
     btn.disabled = false; btn.textContent = 'JOIN ROOM';
   }
 });
-$('race-game-mode').addEventListener('change', e => raceClient.updateLobby({ gameMode: e.target.value }));
-$('race-budget-pct').addEventListener('change', e => raceClient.updateLobby({ budgetPct: +e.target.value }));
-$('race-loadout-preset').addEventListener('change', e => raceClient.updateLobby({ loadoutPreset: e.target.value }));
-$('race-lock-loadout').addEventListener('change', e => raceClient.updateLobby({ lockLoadout: e.target.checked }));
-$('race-level-count').addEventListener('change', e => raceClient.updateLobby({ levelCount: +e.target.value }));
-$('race-course-mode').addEventListener('change', e => raceClient.updateLobby({ courseMode: e.target.value }));
-$('race-start-level').addEventListener('change', e => raceClient.updateLobby({ startLevel: +e.target.value }));
-$('race-seed').addEventListener('change', e => raceClient.updateLobby({ seedRaw: e.target.value }));
+$('race-game-mode').addEventListener('change', e => hostUpdateLobby({ gameMode: e.target.value }));
+$('race-budget-pct').addEventListener('change', e => hostUpdateLobby({ budgetPct: +e.target.value }));
+$('race-loadout-preset').addEventListener('change', e => hostUpdateLobby({ loadoutPreset: e.target.value }));
+$('race-lock-loadout').addEventListener('change', e => hostUpdateLobby({ lockLoadout: e.target.checked }));
+$('race-level-count').addEventListener('change', e => hostUpdateLobby({ levelCount: +e.target.value }));
+$('race-course-mode').addEventListener('change', e => hostUpdateLobby({ courseMode: e.target.value }));
+$('race-start-level').addEventListener('change', e => {
+  const clamped = Math.max(1, Math.min(100, Math.floor(Number(e.target.value)) || 1));
+  e.target.value = String(clamped);
+  hostUpdateLobby({ startLevel: clamped });
+});
+$('race-seed').addEventListener('change', e => hostUpdateLobby({ seedRaw: e.target.value }));
 $('forge-palette').addEventListener('click', e => {
   const b = e.target.closest('[data-forge-block]');
   if (!b) return;
@@ -3291,14 +3542,26 @@ $('btn-lb-save-name').addEventListener('click', async () => {
     statusEl.textContent = err?.message || 'Saved locally (offline).';
   }
 });
-$('dialog-leaderboard').addEventListener('click', e => {
-  if (e.target === $('dialog-leaderboard')) closeLeaderboard();
-});
+// Light-dismiss fallback for browsers without native <dialog closedby="any"> (Modern Web Guidance)
+if (typeof HTMLDialogElement !== 'undefined' && !('closedBy' in HTMLDialogElement.prototype)) {
+  const outsideDialog = (e, dialog) => {
+    const r = dialog.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
+    let pressedOutside = false;
+    dialog.addEventListener('pointerdown', (e) => { pressedOutside = outsideDialog(e, dialog); });
+    dialog.addEventListener('pointerup', (e) => { if (pressedOutside && outsideDialog(e, dialog)) dialog.close(); });
+  }
+}
 
 // ---------------- boot ----------------
 resize();
 buildLoadoutUI();
 wireRaceFinishDialog($('dialog-race-finish'));
+syncSoloModeSettingsUI();
+refreshCreateConfigPreview();
+syncMultiplayerChrome();
 resetSim(LEVELS[Math.min(progress.unlocked - 1, LEVELS.length - 1)] || LEVELS[0]);
 currentLevel = sim.level;
 refreshMenuProgress();
@@ -3320,6 +3583,29 @@ window.BBB = {
   openRaceLobby,
   openLeaderboard,
   openQrDialog,
+  previewRaceLobby({ isHost = true, players = 2 } = {}) {
+    const meId = 'preview-me';
+    const hostId = isHost ? meId : 'preview-host';
+    raceClient.playerId = meId;
+    const roster = [
+      { id: meId, name: settings.playerName || 'You', color: '#5ce1ff', ready: true, connected: true, isHost },
+      { id: isHost ? 'preview-rival' : 'preview-host', name: isHost ? 'Nova' : 'Captain', color: '#ffd23f', ready: !isHost, connected: true, isHost: !isHost },
+      { id: 'preview-p3', name: 'Rex', color: '#ff6b9d', ready: true, connected: true, isHost: false },
+      { id: 'preview-p4', name: 'Mira', color: '#63f5b2', ready: false, connected: true, isHost: false },
+    ].slice(0, Math.max(1, Math.min(4, players)));
+    raceRoom = {
+      roomCode: 'DEMO',
+      status: 'LOBBY',
+      hostId,
+      maxPlayers: 4,
+      config: sanitizeGameConfig(settings.lastGameConfig),
+      race: null,
+      players: roster,
+    };
+    raceConnState = 'in-room';
+    renderRaceLobby(raceRoom);
+    return { roomCode: raceRoom.roomCode, isHost, players: roster.length };
+  },
   previewRaceFinish(outcome = 'win') {
     const win = outcome !== 'lose';
     const meId = raceClient.playerId || 'preview-me';

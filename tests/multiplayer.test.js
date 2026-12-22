@@ -1,16 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_GAME_CONFIG,
   DEFAULT_RACE_LEVELS,
   MAX_ROOM_PLAYERS,
   ROOM_CODE_ALPHABET,
   ROOM_CODE_LENGTH,
   buildRaceLevelIds,
+  formatGameConfigSummary,
   formatRaceTime,
   formatRaceTimePrecise,
   generateRoomCode,
   hashSeedString,
+  isDefaultGameConfig,
   normalizeRoomCode,
+  sanitizeGameConfig,
   sanitizePlayerName,
   sortRaceStandings,
 } from '../src/net/protocol.js';
@@ -87,6 +91,73 @@ test('formatRaceTime and formatRaceTimePrecise', () => {
   assert.equal(formatRaceTime(0), '00:00');
   assert.equal(formatRaceTime(65_400), '01:05');
   assert.equal(formatRaceTimePrecise(65_430), '01:05.4');
+});
+
+test('game config persistence helpers: defaults, sanitize, equality, summary', () => {
+  const room = createInitialRoom('TEST', 0);
+  assert.deepEqual(DEFAULT_GAME_CONFIG, room.config);
+
+  assert.deepEqual(sanitizeGameConfig(null), DEFAULT_GAME_CONFIG);
+  assert.deepEqual(sanitizeGameConfig(undefined), DEFAULT_GAME_CONFIG);
+  assert.equal(isDefaultGameConfig({}), true);
+  assert.equal(isDefaultGameConfig({ ...DEFAULT_GAME_CONFIG }), true);
+
+  const sanitized = sanitizeGameConfig({
+    gameMode: 'gauntlet',
+    levelCount: 999,
+    courseMode: 'random',
+    startLevel: -5,
+    seedRaw: `  ${'X'.repeat(40)}  `,
+    budgetPct: 50,
+    loadoutPreset: 'heavy',
+    lockLoadout: true,
+  });
+  assert.deepEqual(sanitized, {
+    gameMode: 'gauntlet',
+    levelCount: 100,
+    courseMode: 'random',
+    startLevel: 1,
+    seedRaw: 'X'.repeat(32),
+    budgetPct: 50,
+    loadoutPreset: 'heavy',
+    lockLoadout: true,
+  });
+  assert.equal(isDefaultGameConfig(sanitized), false);
+
+  const invalid = sanitizeGameConfig({
+    gameMode: 'bogus',
+    levelCount: 'nope',
+    courseMode: 'invalid',
+    startLevel: 500,
+    seedRaw: 123,
+    budgetPct: 33,
+    loadoutPreset: 'mythic',
+    lockLoadout: 'yes',
+  });
+  assert.deepEqual(invalid, {
+    ...DEFAULT_GAME_CONFIG,
+    startLevel: 100,
+  });
+
+  assert.equal(formatGameConfigSummary(DEFAULT_GAME_CONFIG), 'Race · 10 levels · Campaign (Lv 1)');
+  assert.equal(
+    formatGameConfigSummary({ gameMode: 'score-rush', levelCount: 5, courseMode: 'escalating', seedRaw: 'cup-1' }),
+    'Score Rush · 5 levels · Escalating · Seed "cup-1"',
+  );
+  assert.equal(
+    formatGameConfigSummary({ gameMode: 'gauntlet', levelCount: 10, budgetPct: 75, lockLoadout: false }),
+    'Gauntlet · 10 levels · 75% burst · Free loadout',
+  );
+  assert.equal(
+    formatGameConfigSummary({ gameMode: 'gauntlet', levelCount: 15, budgetPct: 50, loadoutPreset: 'heavy', lockLoadout: true }),
+    'Gauntlet · 15 levels · 50% burst · Locked: Heavy',
+  );
+  assert.equal(
+    formatGameConfigSummary({ gameMode: 'target-hunt', levelCount: 3, courseMode: 'campaign', startLevel: 12 }),
+    'Target Hunt · 3 levels · Campaign',
+  );
+  assert.equal(formatGameConfigSummary({ gameMode: 'endless-duel' }), 'Endless Duel · Shared seed');
+  assert.equal(formatGameConfigSummary({ gameMode: 'forge-duel' }), 'Forge Duel · Build & break');
 });
 
 test('roomLogic: uninitialized room rejected and 1-4P capacity enforced', () => {
