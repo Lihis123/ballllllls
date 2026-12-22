@@ -28,12 +28,13 @@ import {
   validateForgeBoard,
 } from '../modes.js';
 import { BALL_TYPES } from '../balls.js';
+import { MAX_AIM_DEG } from '../engine.js';
 
 const BALL_TYPE_IDS = new Set(BALL_TYPES.map((t) => t.id));
 const SPECTATE_SPEEDS = new Set([1, 2, 4]);
 const clampAngle = (v) => {
   const n = Number(v);
-  return Number.isFinite(n) ? Math.max(-60, Math.min(60, n)) : 0;
+  return Number.isFinite(n) ? Math.max(-MAX_AIM_DEG, Math.min(MAX_AIM_DEG, n)) : 0;
 };
 const normalizeSpectateSpeed = (v) => {
   const n = Number(v);

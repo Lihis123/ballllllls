@@ -14,10 +14,10 @@ export const BALL_SPEED = 640;
 export const SHOOTER = { x: FIELD_W / 2, y: 932 };
 export const MAX_BALLS_ALIVE = 220;
 export const MAX_TOTAL_BALLS = 900;
-// Aim limit (degrees from straight-up): near-horizontal shots (±65–78°) are
-// banned — they ricochet through whole rows and trivialize aiming. ±60°
-// still allows steep banks but every shot must travel meaningfully upward.
-export const MAX_AIM_DEG = 60;
+// Aim limit (degrees from straight-up): sculpted asymmetric stage walls let
+// players use the full 180° upper hemisphere (-90°..+90°); lower angled lips
+// and overhangs turn blind horizontal shots into intentional bank/risk plays.
+export const MAX_AIM_DEG = 90;
 // Burst cone: per-ball angle offsets (degrees) around the aim angle, cycled
 // deterministically. Index 0 is 0 so the previewed first ball is exact.
 export const BURST_SPREAD_DEG = [0, -1.1, 1.1, -2.2, 2.2, -3.3, 3.3, -4.4, 4.4];
@@ -43,16 +43,18 @@ export function rotateVec(vx, vy, deg) {
   const r = (deg * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r);
   return { vx: vx * c - vy * s, vy: vx * s + vy * c };
 }
-function normBall(ball) {
+function normBall(ball, { enforceMinVy = true } = {}) {
   const sp = BALL_SPEED * (ball.speedFactor || 1);
   let m = Math.hypot(ball.vx, ball.vy) || 1;
   ball.vx = (ball.vx / m) * sp; ball.vy = (ball.vy / m) * sp;
   // Direct-angle guard: never near-perfectly horizontal (would loop forever).
-  const minVy = 0.16 * sp;
-  if (Math.abs(ball.vy) < minVy) {
-    const sign = ball.vy < 0 ? -1 : 1;
-    ball.vy = sign * minVy;
-    ball.vx = Math.sign(ball.vx || 1) * Math.sqrt(Math.max(sp * sp - ball.vy * ball.vy, 0));
+  if (enforceMinVy) {
+    const minVy = 0.16 * sp;
+    if (Math.abs(ball.vy) < minVy) {
+      const sign = ball.vy <= 0 ? -1 : 1;
+      ball.vy = sign * minVy;
+      ball.vx = Math.sign(ball.vx || 1) * Math.sqrt(Math.max(sp * sp - ball.vy * ball.vy, 0));
+    }
   }
 }
 function setBallVel(ball, vx, vy) { ball.vx = vx; ball.vy = vy; normBall(ball); }
@@ -159,7 +161,7 @@ function spawnBall(sim, x, y, vx, vy, opts = {}) {
     pierced: new Set(), phaseThrough: new Set(), gateHits: new Set(), portalCd: new Map(),
     vertStreak: 0, justBounced: false,
   };
-  normBall(ball);
+  normBall(ball, { enforceMinVy: !opts.launch });
   sim.balls.push(ball); sim.totalSpawned++;
   if (!opts.silent) ev(sim, { kind: 'spawn', x, y, typeId: def.id });
   return ball;
@@ -763,7 +765,7 @@ export function stepSimulation(sim, dt) {
         const off = (sim.spawnSeq % 5 - 2) * 3.2;
         const px = -v.vy / BALL_SPEED, py = v.vx / BALL_SPEED;
         const typeId = sim.spawnQueue.shift();
-        spawnBall(sim, SHOOTER.x + px * off, SHOOTER.y + py * off, v.vx, v.vy, { silent: false, typeId });
+        spawnBall(sim, SHOOTER.x + px * off, SHOOTER.y + py * off, v.vx, v.vy, { silent: false, typeId, launch: true });
         sim.spawnSeq++;
       }
     }
@@ -854,7 +856,7 @@ export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null,
     vx = (vx / m) * sp; vy = (vy / m) * sp;
     const minVy = 0.16 * sp;
     if (Math.abs(vy) < minVy) {
-      const sign = vy < 0 ? -1 : 1;
+      const sign = vy <= 0 ? -1 : 1;
       vy = sign * minVy;
       vx = Math.sign(vx || 1) * Math.sqrt(Math.max(sp * sp - vy * vy, 0));
     }

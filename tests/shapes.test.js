@@ -80,7 +80,7 @@ test('corner and reflex-spur collision stability: no tunneling, no NaNs, speed p
   const shapesToTest = ['sawtooth-l', 'sawtooth-r', 'gable-pinch', 'cant-left', 'cant-right', 'chevron-vault', 'diamond-skew'];
   for (const shId of shapesToTest) {
     const sh = getShape(shId);
-    for (const deg of [-60, -52, -35, -12, 0, 12, 35, 52, 60]) {
+    for (const deg of [-90, -80, -60, -52, -35, -12, 0, 12, 35, 52, 60, 80, 90]) {
       const sim = createSimulation(lvl(['. . . . . . . . .'], 1, shId), { seed: 2 });
       launch(sim, deg);
       for (let i = 0; i < 240; i++) {

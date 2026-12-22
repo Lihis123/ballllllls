@@ -1,6 +1,7 @@
 // V2 ("Glass Candy") skin — 100% procedural, zero image downloads.
 import { FIELD_W, FIELD_H, CELL, GRID_TOP } from '../../engine.js';
 import { rr, drawIconV2, shadeHex } from '../icons.js';
+import { drawSingularityLauncher } from '../launcher.js';
 
 const BOKEH_ORBS = [
   { x: 0.14, y: 0.18, r: 0.24, c: 'rgba(140, 88, 255, 0.14)' },
@@ -398,50 +399,13 @@ export const v2Skin = {
     c.restore();
   },
 
-  drawShooterV2(c, recoilPx, angleRad, aiming, t) {
-    c.save();
-    c.rotate(angleRad);
-    c.translate(0, recoilPx * 0.7);
-
-    // Sleek neon-glass barrel
-    const barrelG = c.createLinearGradient(-15, 0, 15, 0);
-    barrelG.addColorStop(0, '#5a44b8');
-    barrelG.addColorStop(0.45, '#b6a8ff');
-    barrelG.addColorStop(1, '#3d2a8f');
-    rr(c, -13, -52, 26, 56, 11);
-    c.fillStyle = barrelG;
-    c.fill();
-    c.strokeStyle = 'rgba(220, 240, 255, 0.85)';
-    c.lineWidth = 2;
-    c.stroke();
-
-    // Glowing muzzle collar
-    rr(c, -16, -54, 32, 12, 6);
-    c.fillStyle = aiming ? '#7eeeff' : '#58c8ff';
-    c.fill();
-    c.strokeStyle = '#ffffff';
-    c.lineWidth = 1.5;
-    c.stroke();
-
-    // Base glass dome
-    const domeG = c.createRadialGradient(-6, -6, 2, 0, 0, 26);
-    domeG.addColorStop(0, '#e8e2ff');
-    domeG.addColorStop(0.5, '#7e5cff');
-    domeG.addColorStop(1, '#26145a');
-    c.beginPath();
-    c.arc(0, 0, 24, 0, Math.PI * 2);
-    c.fillStyle = domeG;
-    c.fill();
-    c.strokeStyle = 'rgba(210, 225, 255, 0.8)';
-    c.lineWidth = 2;
-    c.stroke();
-
-    // Core pulse jewel
-    const pulse = 0.7 + 0.3 * Math.sin(t * 4);
-    c.beginPath();
-    c.arc(0, 0, 7.5, 0, Math.PI * 2);
-    c.fillStyle = `rgba(140, 245, 255, ${pulse.toFixed(2)})`;
-    c.fill();
-    c.restore();
+  drawShooterV2(c, recoilPx, angleRad, aiming, t, extra = {}) {
+    drawSingularityLauncher(c, {
+      angleRad,
+      recoilPx,
+      aiming,
+      t,
+      ...extra,
+    });
   },
 };

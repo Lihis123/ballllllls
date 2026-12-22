@@ -7,7 +7,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { LEVELS } from '../src/levels.js';
 import { BLOCK_MAP } from '../src/blocks.js';
-import { simulate, remainingDestructible, mulberry32 } from '../src/engine.js';
+import { simulate, remainingDestructible, mulberry32, MAX_AIM_DEG } from '../src/engine.js';
 
 const from = Number(process.argv[2] || 36), to = Number(process.argv[3] || 100);
 const tierOf = id => (id <= 50 ? 0 : id <= 65 ? 1 : id <= 80 ? 2 : 3);
@@ -145,7 +145,7 @@ function hpTotal(rows) {
 function sweep(rows, burst, stepDeg, id) {
   const lvl = { id, name: 'cand', burst, solutionAngle: 0, rows };
   const wins = [];
-  for (let a = -60; a <= 60; a += stepDeg) {
+  for (let a = -MAX_AIM_DEG; a <= MAX_AIM_DEG; a += stepDeg) {
     const sim = simulate(lvl, a, { maxTime: 24 });
     if (sim.result === 'win') wins.push(Math.round(a));
   }

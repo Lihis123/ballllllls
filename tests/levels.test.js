@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LEVELS } from '../src/levels.js';
 import { BLOCK_MAP } from '../src/blocks.js';
-import { simulate } from '../src/engine.js';
+import { simulate, MAX_AIM_DEG } from '../src/engine.js';
 
 test('100 levels, ids 1..100, structurally valid', () => {
   assert.equal(LEVELS.length, 100);
@@ -10,7 +10,7 @@ test('100 levels, ids 1..100, structurally valid', () => {
   for (const l of LEVELS) {
     assert.ok(l.burst >= 1 && l.burst <= 80, `L${l.id} burst`);
     assert.ok(l.hint.length > 10, `L${l.id} hint`);
-    assert.ok(l.solutionAngle >= -60 && l.solutionAngle <= 60, `L${l.id} angle`);
+    assert.ok(l.solutionAngle >= -MAX_AIM_DEG && l.solutionAngle <= MAX_AIM_DEG, `L${l.id} angle`);
     let destructible = 0;
     for (const row of l.rows) {
       assert.equal(row.length, 9, `L${l.id} row width`);

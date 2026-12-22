@@ -8,14 +8,14 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { LEVELS } from '../src/levels.js';
 import { SHAPES, shapeFitsLevel } from '../src/shapes.js';
-import { simulate } from '../src/engine.js';
+import { simulate, MAX_AIM_DEG } from '../src/engine.js';
 
 const target = id => id <= 5 ? 30 : id <= 15 ? 22 : id <= 25 ? 16 : id <= 60 ? 12 : id <= 80 ? 11 : 10;
 
 const STEP4_ANGLES = [];
-for (let a = -60; a <= 60; a += 4) STEP4_ANGLES.push(a);
+for (let a = -MAX_AIM_DEG; a <= MAX_AIM_DEG; a += 4) STEP4_ANGLES.push(a);
 const STEP2_ANGLES = [];
-for (let a = -60; a <= 60; a += 2) STEP2_ANGLES.push(a);
+for (let a = -MAX_AIM_DEG; a <= MAX_AIM_DEG; a += 2) STEP2_ANGLES.push(a);
 
 function analyze(wins, allAngles, step) {
   const total = allAngles.length;

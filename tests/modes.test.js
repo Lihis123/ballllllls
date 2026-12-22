@@ -431,12 +431,12 @@ test('sanitizeSpectateMessage validates payloads, clamps angles, normalizes spee
   assert.equal(sanitizeSpectateMessage(gauntlet, gp[0], { kind: 'attempt', gameMode: 'race', levelId: 1, loadoutQueue: ['standard'] }), null);
 
   // Valid aim, launch, speed, and gauntlet attempt
-  assert.deepEqual(sanitizeSpectateMessage(gauntlet, gp[0], { kind: 'aim', angle: 95 }), { kind: 'aim', angle: 60 });
-  assert.deepEqual(sanitizeSpectateMessage(gauntlet, gp[0], { kind: 'aim', angle: -120 }), { kind: 'aim', angle: -60 });
+  assert.deepEqual(sanitizeSpectateMessage(gauntlet, gp[0], { kind: 'aim', angle: 95 }), { kind: 'aim', angle: 90 });
+  assert.deepEqual(sanitizeSpectateMessage(gauntlet, gp[0], { kind: 'aim', angle: -120 }), { kind: 'aim', angle: -90 });
   assert.deepEqual(sanitizeSpectateMessage(gauntlet, gp[0], { kind: 'speed', speed: 4 }), { kind: 'speed', speed: 4 });
   assert.deepEqual(
-    sanitizeSpectateMessage(gauntlet, gp[0], { kind: 'launch', angle: -75, speed: 2 }),
-    { kind: 'launch', angle: -60, speed: 2 },
+    sanitizeSpectateMessage(gauntlet, gp[0], { kind: 'launch', angle: -105, speed: 2 }),
+    { kind: 'launch', angle: -90, speed: 2 },
   );
   assert.deepEqual(
     sanitizeSpectateMessage(gauntlet, gp[0], { kind: 'launch', angle: 12, speed: 9 }),
@@ -448,7 +448,7 @@ test('sanitizeSpectateMessage validates payloads, clamps angles, normalizes spee
       gameMode: 'gauntlet',
       levelId: 4,
       loadoutQueue: ['heavy', 'invalid', 'standard'],
-      aimAngle: 88,
+      aimAngle: 110,
       speed: 2,
     }),
     {
@@ -456,7 +456,7 @@ test('sanitizeSpectateMessage validates payloads, clamps angles, normalizes spee
       gameMode: 'gauntlet',
       levelId: 4,
       loadoutQueue: ['heavy', 'standard'],
-      aimAngle: 60,
+      aimAngle: 90,
       speed: 2,
     },
   );

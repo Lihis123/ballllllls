@@ -7,6 +7,7 @@ import {
   FIELD_W, FIELD_H, CELL, GRID_TOP, BALL_R, SHOOTER, clamp, MAX_AIM_DEG,
 } from './engine.js';
 import { getShape } from './shapes.js';
+import { drawSingularityLauncher } from './render/launcher.js';
 import { BALL_TYPES, BALL_MAP, MAX_LOADOUT_TYPES, sanitizeSelectedTypes, mixBallTypes, presetAllocation } from './balls.js';
 import {
   SCORE_RUSH_CLEAR_BONUS, GAUNTLET_LIVES, GAUNTLET_DEFAULT_BUDGET_PCT,
@@ -249,6 +250,7 @@ const stars = Array.from({ length: 90 }, () => ({
 // ---------------- effects ----------------
 let rings = [], floaters = [], zapLines = [];
 let shake = 0, recoil = 0;
+let launcherPulse = 0, launcherDockSlide = 0, launcherAimCharge = 0, launcherLastColor = '#5ce1ff';
 function burstFx(x, y, color, n = 12, speed = 260, life = 0.55, size = 4) {
   particlePool.burst(x, y, color, n, speed, life, size, effectiveParticleScale());
 }
@@ -281,10 +283,15 @@ function processEvents(evs) {
       case 'pulse': ringFx(e.x, e.y, e.r, '#b478ff', 0.5); AudioSys.tone(140, 0.2, 'sine', 0.2, 60); break;
       case 'split':
         ringFx(e.x, e.y, 52, '#8affc1', 0.35); burstFx(e.x, e.y, '#8affc1', 8, 200, 0.4, 3.5); AudioSys.splitSnd(); break;
-      case 'spawn':
-        recoil = 5;
-        if (Math.random() < 0.6) burstFx(e.x, e.y, (BALL_MAP[e.typeId] || BALL_MAP.standard).color, 2, 120, 0.22, 2.6); // muzzle flash
+      case 'spawn': {
+        const bt = BALL_MAP[e.typeId] || BALL_MAP.standard;
+        recoil = 5.5;
+        launcherPulse = 1;
+        launcherDockSlide = 1;
+        launcherLastColor = bt.color;
+        if (Math.random() < 0.7) burstFx(e.x, e.y, bt.color, 3, 140, 0.24, 2.8); // muzzle flash
         break;
+      }
       case 'ballExplode':
         floatFx(e.x, e.y - 26, 'BOOM', '#ff8ab0', 18); break;
       case 'ballFade': burstFx(e.x, e.y, '#9fb4d8', 7, 90, 0.4, 3); break; // capped-out ball poofs out
@@ -455,6 +462,7 @@ function buildSpectatorSim(ctx) {
   spectateTargetSpeed = ctx.speed || 1;
   aimAngle = ctx.launched ? (ctx.launchAngle || 0) : (ctx.aimAngle || 0);
   particlePool.clear(); ballTrails.clear(); rings = []; floaters = []; zapLines = []; flashes = []; shake = 0;
+  launcherPulse = 0; launcherDockSlide = 0; launcherAimCharge = 0; launcherLastColor = '#5ce1ff';
   previewCache.key = ''; bgDirty = true; pauseFrameRendered = false;
   levelStartAt = performance.now();
   spectateDoneTold = false;
@@ -636,6 +644,7 @@ function resetSim(level, announce = false) {
   });
   aimAngle = 0; resultShown = false; resultTimer = -1; paused = false; simAccum = 0;
   particlePool.clear(); ballTrails.clear(); rings = []; floaters = []; zapLines = []; flashes = []; shake = 0;
+  launcherPulse = 0; launcherDockSlide = 0; launcherAimCharge = 0; launcherLastColor = '#5ce1ff';
   previewCache.key = ''; bgDirty = true; pauseFrameRendered = false;
   levelStartAt = performance.now();
   if (announce) {
@@ -696,10 +705,12 @@ function openScreen(id) {
 // ---------------- aiming / input ----------------
 function setAim(deg) {
   if (spectating && !spectateInternalAim) return;
+  const prevAim = aimAngle;
   aimAngle = clamp(deg, -MAX_AIM_DEG, MAX_AIM_DEG);
+  const deltaAim = Math.abs(aimAngle - prevAim);
+  if (deltaAim > 0.05) launcherAimCharge = Math.min(1, launcherAimCharge + deltaAim * 0.06 + 0.14);
   if (sim && sim.phase === 'firing') return;
   $('aim-slider').value = aimAngle;
-  $('aim-readout').textContent = `${Math.round(aimAngle)}°`;
   if (!spectateInternalAim) streamSpectateAim(aimAngle);
 }
 function syncAimUI() { setAim(aimAngle); }
@@ -1956,50 +1967,27 @@ function drawShooter(t) {
   const skin = activeSkin();
   const pxScale = Math.max(0.5, view.scale * view.dpr);
   const recoilPx = recoil; recoil = Math.max(0, recoil - 0.6);
-  const aiming = sim && sim.phase === 'aim';
+  const aiming = Boolean(sim && sim.phase === 'aim');
+  const firing = Boolean(sim && sim.phase === 'firing');
+  const a = (firing ? sim.aimAngle : aimAngle) * Math.PI / 180;
   ctx.save();
   ctx.translate(SHOOTER.x, SHOOTER.y);
-  // static ground shadow + (aim-phase) pulse ring under the unit
-  const sh = ctx.createRadialGradient(0, 14, 6, 0, 14, 66);
-  sh.addColorStop(0, 'rgba(0,0,0,0.52)'); sh.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = sh;
-  ctx.beginPath(); ctx.ellipse(0, 14, 66, 24, 0, 0, Math.PI * 2); ctx.fill();
-  if (aiming) {
-    ctx.strokeStyle = `rgba(92,225,255,${0.35 + 0.25 * Math.sin(t * 3.2)})`;
-    ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.ellipse(0, 8, 70, 25, 0, 0, Math.PI * 2); ctx.stroke();
-  }
-  // queued balls arc using cached ball sprites (zero per-frame radialGradient)
-  if (aiming) {
-    const q = Math.min(sim.pending, 9);
-    for (let i = 0; i < q; i++) {
-      const a = Math.PI * (0.15 + 0.7 * (i / Math.max(1, q - 1 || 1)));
-      const bx = Math.cos(a) * 88, by = 26 - Math.sin(a) * 32;
-      const bt = BALL_MAP[sim.spawnQueue && sim.spawnQueue[i]] || BALL_MAP.standard;
-      const spr = renderCache.ballSprite(skin, bt, 7.5 * pxScale);
-      const halfLog = spr.halfSize / pxScale;
-      ctx.drawImage(spr.canvas, bx - halfLog, by - halfLog, halfLog * 2, halfLog * 2);
-    }
-  }
-  const a = (sim && sim.phase === 'firing' ? sim.aimAngle : aimAngle) * Math.PI / 180;
-  if (skin.id === 'v2') {
-    v2Skin.drawShooterV2(ctx, recoilPx, a, aiming, t);
-  } else {
-    const shooterImg = skin.getShooterImg();
-    ctx.rotate(a);
-    ctx.translate(0, recoilPx * 0.7);
-    if (shooterImg && shooterImg.complete && shooterImg.naturalWidth) {
-      const DW = 240, sc = DW / SHOOTER_RES;
-      ctx.drawImage(shooterImg, -SHOOTER_PIVOT.x * sc, -SHOOTER_PIVOT.y * sc, DW, DW);
-    } else {
-      const bg = ctx.createLinearGradient(-14, 10, 14, -44);
-      bg.addColorStop(0, '#7a5cff'); bg.addColorStop(1, '#3d2a8f');
-      rr(ctx, -15, -52, 30, 62, 12); ctx.fillStyle = bg; ctx.fill();
-      ctx.strokeStyle = 'rgba(200,180,255,0.9)'; ctx.lineWidth = 2.5; ctx.stroke();
-      ctx.beginPath(); ctx.arc(0, -52, 13, 0, Math.PI * 2); ctx.fillStyle = '#241058'; ctx.fill();
-      ctx.strokeStyle = '#5ce1ff'; ctx.stroke();
-    }
-  }
+  drawSingularityLauncher(ctx, {
+    angleRad: a,
+    recoilPx,
+    launchPulse: launcherPulse,
+    aimCharge: launcherAimCharge,
+    dockSlide: launcherDockSlide,
+    aiming,
+    firing,
+    t,
+    spawnQueue: sim?.spawnQueue || null,
+    lastBallColor: launcherLastColor,
+    skin,
+    renderCache,
+    pxScale,
+    qualityTier: governor.getProfile().tier,
+  });
   ctx.restore();
 }
 
@@ -2151,6 +2139,9 @@ function frame(nowMs) {
 
   // fx updates (pooled zero-GC particles)
   const fdt = dt;
+  launcherPulse = Math.max(0, launcherPulse - fdt / 0.16);
+  launcherDockSlide = Math.max(0, launcherDockSlide - fdt / 0.085);
+  launcherAimCharge = Math.max(0, launcherAimCharge - fdt * 2.8);
   particlePool.update(fdt);
   for (const r of rings) r.life -= fdt;
   rings = rings.filter(r => r.life > 0);

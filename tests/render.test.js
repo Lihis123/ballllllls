@@ -11,14 +11,19 @@ import {
   ParticlePool,
   trailEmitChance,
 } from '../src/render/particles.js';
+import { computeLauncherQueue } from '../src/render/launcher.js';
+import { SHAPES } from '../src/shapes.js';
+import { SHOOTER } from '../src/engine.js';
 
 test('sanitizeGraphicsSettings: defaults and invalid values fall back cleanly', () => {
+  assert.equal(GRAPHICS_DEFAULTS.graphicsSet, 'v2');
   assert.deepEqual(sanitizeGraphicsSettings(), GRAPHICS_DEFAULTS);
   assert.deepEqual(sanitizeGraphicsSettings(null), GRAPHICS_DEFAULTS);
   assert.deepEqual(
     sanitizeGraphicsSettings({ graphicsSet: 'ultra', quality: 'bogus', particles: 'max', screenshake: 'yes', showFps: 1 }),
     GRAPHICS_DEFAULTS,
   );
+  assert.equal(sanitizeGraphicsSettings({ graphicsSet: 'classic' }).graphicsSet, 'classic');
   assert.deepEqual(
     sanitizeGraphicsSettings({ graphicsSet: 'v2', quality: 'low', particles: 'reduced', screenshake: false, showFps: true }),
     { graphicsSet: 'v2', quality: 'low', particles: 'reduced', screenshake: false, showFps: true },
@@ -90,4 +95,40 @@ test('trailEmitChance: scales down as ball count rises and respects zero scale',
   assert.ok(low > high, `expected ${low} > ${high}`);
   assert.ok(high > 0 && high < 0.15, `expected bounded chance for 200 balls, got ${high}`);
   assert.equal(trailEmitChance(100, 0.5), trailEmitChance(100, 1) * 0.5);
+});
+
+test('computeLauncherQueue: chambers first ball, keeps exact order in safe dock rails, slides inward', () => {
+  assert.deepEqual(computeLauncherQueue([]), { chambered: null, dockSlots: [] });
+  assert.deepEqual(computeLauncherQueue(null), { chambered: null, dockSlots: [] });
+
+  const queue = ['heavy', 'explosive', 'swarm', 'piercer', 'frost', 'ember', 'splitter', 'standard', 'heavy', 'swarm'];
+  const rest = computeLauncherQueue(queue, 0);
+  assert.equal(rest.chambered, 'heavy');
+  assert.equal(rest.dockSlots.length, 8);
+  assert.deepEqual(rest.dockSlots.map(s => s.typeId), queue.slice(1, 9));
+
+  // Verify ball size ordering (swarm < standard < explosive < heavy)
+  const swarmR = rest.dockSlots.find(s => s.typeId === 'swarm').r;
+  const stdR = rest.dockSlots.find(s => s.typeId === 'standard').r;
+  const expR = rest.dockSlots.find(s => s.typeId === 'explosive').r;
+  const heavyR = rest.dockSlots.find(s => s.typeId === 'heavy').r;
+  assert.ok(swarmR < stdR && stdR < expR && expR < heavyR, `radii: ${swarmR}, ${stdR}, ${expR}, ${heavyR}`);
+
+  // All rest positions lie strictly inside bottom dock bounds & clear of every arena shape drain
+  for (const s of rest.dockSlots) {
+    assert.ok(Math.abs(s.x) <= 125, `slot x=${s.x} within ±125`);
+    assert.ok(s.y >= 44 && s.y <= 62, `slot y=${s.y} within [44, 62]`);
+    const worldX = SHOOTER.x + s.x;
+    for (const sh of SHAPES) {
+      const drainLeft = sh.points[0][0];
+      const drainRight = sh.points[sh.points.length - 1][0];
+      assert.ok(worldX > drainLeft + 20 && worldX < drainRight - 20, `${sh.id} drain clears x=${worldX}`);
+    }
+  }
+
+  // dockSlide > 0 shifts every slot outward (prior lane) so settling to 0 animates inward
+  const sliding = computeLauncherQueue(queue, 1);
+  for (let i = 0; i < rest.dockSlots.length; i++) {
+    assert.ok(Math.abs(sliding.dockSlots[i].x) > Math.abs(rest.dockSlots[i].x), `slot ${i} slides inward`);
+  }
 });

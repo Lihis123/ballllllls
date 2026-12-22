@@ -118,7 +118,6 @@ button.race-player-pill { font: inherit; appearance: none; }
   border-top: 1px solid rgba(150,100,255,.25); z-index: 5;
 }
 #aim-slider { flex: 1; min-width: 60px; accent-color: var(--neon); height: 36px; }
-#aim-readout { font-weight: 800; color: var(--cyan); min-width: 44px; text-align: center; font-variant-numeric: tabular-nums; }
 .ctl-btn {
   min-width: 48px; height: 48px; border-radius: 14px; font-size: 22px; font-weight: 800;
   border: 1px solid var(--panel-border); background: rgba(60,30,120,.55); color: var(--text); cursor: pointer;
@@ -326,7 +325,6 @@ button.race-player-pill { font: inherit; appearance: none; }
   .hud-stats { gap: 9px; }
   .stat-val { font-size: 16px; }
   #btn-launch { padding: 0 16px; font-size: 15px; }
-  #aim-readout { min-width: 38px; }
 }
 @media (prefers-reduced-motion: reduce) {
   #aim-banner { animation: none; }

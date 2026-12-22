@@ -1,9 +1,9 @@
 // BALLLLLLLS! service worker — offline app shell cache (bump VERSION to update).
-const VERSION = 'ballllllls-v20';
+const VERSION = 'ballllllls-v22';
 const ASSETS = [
   '.', 'index.html', 'styles.css', 'manifest.webmanifest', 'icon.svg',
   'src/main.js', 'src/engine.js', 'src/blocks.js', 'src/levels.js', 'src/balls.js', 'src/modes.js', 'src/shapes.js',
-  'src/render/settings.js', 'src/render/particles.js', 'src/render/icons.js', 'src/render/cache.js',
+  'src/render/settings.js', 'src/render/particles.js', 'src/render/icons.js', 'src/render/cache.js', 'src/render/launcher.js',
   'src/render/skins/classic.js', 'src/render/skins/v2.js',
   'src/qr.js', 'src/raceFinishAnim.js', 'src/net/protocol.js', 'src/net/client.js',
   'src/net/leaderboardLogic.js', 'src/net/leaderboardClient.js',

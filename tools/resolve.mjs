@@ -4,7 +4,7 @@
 // Usage: node tools/resolve.mjs [from] [to] [step=2]   (defaults: all levels)
 import { readFileSync, writeFileSync } from 'node:fs';
 import { LEVELS } from '../src/levels.js';
-import { simulate, remainingDestructible } from '../src/engine.js';
+import { simulate, remainingDestructible, MAX_AIM_DEG } from '../src/engine.js';
 
 const _a = process.argv[2], _b = process.argv[3], _c = process.argv[4];
 const from = _c !== undefined ? Number(_a) : _b !== undefined ? Number(_a) : 1;
@@ -15,7 +15,7 @@ const failures = [];
 for (const lvl of LEVELS.filter(l => l.id >= from && l.id <= to)) {
   const wins = [];
   let bestRem = Infinity, bestA = 0;
-  for (let a = -60; a <= 60; a += step) {
+  for (let a = -MAX_AIM_DEG; a <= MAX_AIM_DEG; a += step) {
     const sim = simulate(lvl, a, { maxTime: 30 });
     if (sim.result === 'win') wins.push(Math.round(a));
     const rem = remainingDestructible(sim);

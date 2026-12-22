@@ -1,7 +1,7 @@
 // Pure render settings validation and adaptive quality governor (DOM-free).
 
 export const GRAPHICS_DEFAULTS = Object.freeze({
-  graphicsSet: 'classic', // 'classic' | 'v2'
+  graphicsSet: 'v2',      // 'classic' | 'v2'
   quality: 'auto',        // 'auto' | 'high' | 'low'
   particles: 'normal',    // 'normal' | 'reduced' | 'off'
   screenshake: true,

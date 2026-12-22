@@ -295,17 +295,40 @@ test('aim preview follows portals and reports first hit', () => {
 });
 
 test('aim angle is capped: extreme launches clamp to ±MAX_AIM_DEG', () => {
-  assert.equal(MAX_AIM_DEG, 60);
+  assert.equal(MAX_AIM_DEG, 90);
   const sim = createSimulation(LEVELS[0], { seed: 1 });
-  assert.ok(launch(sim, 90));
+  assert.ok(launch(sim, 120));
   assert.equal(sim.aimAngle, MAX_AIM_DEG);
   const sim2 = createSimulation(LEVELS[0], { seed: 1 });
-  launch(sim2, -90);
+  launch(sim2, -120);
   assert.equal(sim2.aimAngle, -MAX_AIM_DEG);
   // Preview at an extreme input equals preview at the cap (player can't cheat the guide either)
-  const a = previewTrajectory(sim.blocks, 90);
+  const a = previewTrajectory(sim.blocks, 120);
   const b = previewTrajectory(sim.blocks, MAX_AIM_DEG);
   assert.deepEqual(a, b);
+});
+
+test('full 180° aim: ±88° and ±90° launch cleanly at exact angle and match preview', () => {
+  for (const deg of [-90, -88, 88, 90]) {
+    const sim = createSimulation(lvl(['. . . . . . . . .'], 1), { seed: 1 });
+    sim.arena = createSimulation({ id: 998, name: 's', burst: 1, shape: 'sawtooth-l', rows: [] }, { seed: 1 }).arena;
+    launch(sim, deg);
+    stepSimulation(sim, 1 / 60);
+    assert.equal(sim.balls.length, 1, `deg=${deg} ball spawned`);
+    const b = sim.balls[0];
+    const launchDeg = (Math.atan2(b.vx, -b.vy) * 180) / Math.PI;
+    assert.ok(Math.abs(launchDeg - deg) < 1, `deg=${deg} launched at ${launchDeg.toFixed(2)}°`);
+    const pts = previewTrajectory(sim.blocks, deg, 3, null, { arena: sim.arena });
+    assert.ok(pts.length >= 2, `deg=${deg} preview has segments`);
+    // On rect, an exact ±90° launch bounces off the wall and nudges upward (vy < 0)
+    const rectSim = createSimulation(lvl(['. . . . . . . . .'], 1), { seed: 1 });
+    launch(rectSim, deg);
+    for (let i = 0; i < 120; i++) {
+      stepSimulation(rectSim, 1 / 60);
+      if (rectSim.events.some(e => e.kind === 'wallBounce')) break;
+    }
+    assert.ok(rectSim.balls.length === 1 && rectSim.balls[0].vy < 0, `rect deg=${deg} nudges upward after wall bounce: vy=${rectSim.balls[0]?.vy?.toFixed(1)}`);
+  }
 });
 
 test('burst fans across a narrow cone; first ball stays on the aim line', () => {
