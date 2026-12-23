@@ -19,6 +19,7 @@ export class RenderCache {
     this.sheens = new Map();
     this.balls = new Map();
     this.dots = new Map();
+    this.targetGlows = new Map();
   }
 
   clearTiles() {
@@ -38,6 +39,7 @@ export class RenderCache {
     this.sheens.clear();
     this.balls.clear();
     this.dots.clear();
+    this.targetGlows.clear();
   }
 
   tileCanvas(skin, def, wPx, hPx) {
@@ -249,6 +251,24 @@ export class RenderCache {
     c.fillRect(0, 0, 16, 16);
     if (this.dots.size > 128) this.dots.clear();
     this.dots.set(key, cvs);
+    return cvs;
+  }
+
+  targetGlowSprite(sizePx) {
+    const s = Math.max(64, Math.min(256, Math.round((Number(sizePx) || 128) / 16) * 16));
+    let cvs = this.targetGlows.get(s);
+    if (cvs) return cvs;
+    cvs = makeCanvas(s, s);
+    const c = cvs.getContext('2d');
+    const g = c.createRadialGradient(s / 2, s / 2, s * 0.04, s / 2, s / 2, s * 0.5);
+    g.addColorStop(0.00, 'rgba(255, 252, 210, 0.95)');
+    g.addColorStop(0.34, 'rgba(255, 214, 72, 0.78)');
+    g.addColorStop(0.62, 'rgba(255, 78, 122, 0.34)');
+    g.addColorStop(1.00, 'rgba(255, 50, 100, 0)');
+    c.fillStyle = g;
+    c.fillRect(0, 0, s, s);
+    if (this.targetGlows.size > 16) this.targetGlows.clear();
+    this.targetGlows.set(s, cvs);
     return cvs;
   }
 }

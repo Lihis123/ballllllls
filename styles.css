@@ -137,6 +137,8 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
   font-variant-numeric: tabular-nums;
 }
 #hud-score { color: var(--gold); }
+.stat.is-target .stat-label { color: #ff7a98; }
+.stat.is-target .stat-val { color: var(--gold); text-shadow: 0 0 12px rgba(255, 210, 63, 0.55); }
 .hud-btns { display: flex; gap: 7px; flex: none; }
 .icon-btn {
   min-width: 42px;

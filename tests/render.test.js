@@ -14,6 +14,12 @@ import {
   trailEmitChance,
 } from '../src/render/particles.js';
 import { computeLauncherQueue } from '../src/render/launcher.js';
+import {
+  isTargetBlock,
+  computeTargetPulseState,
+  drawTargetUnderlay,
+  drawTargetOverlay,
+} from '../src/render/targetBeacon.js';
 import { SHAPES } from '../src/shapes.js';
 import { SHOOTER } from '../src/engine.js';
 
@@ -156,4 +162,108 @@ test('computeLauncherQueue: chambers first ball, keeps exact order in safe dock 
   for (let i = 0; i < rest.dockSlots.length; i++) {
     assert.ok(Math.abs(sliding.dockSlots[i].x) > Math.abs(rest.dockSlots[i].x), `slot ${i} slides inward`);
   }
+});
+
+test('isTargetBlock: handles null/empty lists, utility blocks, and matches', () => {
+  const normal = { gid: 8, utility: false };
+  const other = { gid: 1, utility: false };
+  const util = { gid: 8, utility: true };
+
+  assert.equal(isTargetBlock(null, normal), false);
+  assert.equal(isTargetBlock([], normal), false);
+  assert.equal(isTargetBlock([8], null), false);
+  assert.equal(isTargetBlock([8], util), false);
+  assert.equal(isTargetBlock([8], other), false);
+  assert.equal(isTargetBlock([8], normal), true);
+  assert.equal(isTargetBlock([91, 8, 100], normal), true);
+});
+
+test('computeTargetPulseState: bounded across timestamps and respects reducedMotion', () => {
+  for (const t of [0, 0.25, 1.37, 100, -3.5, NaN, Infinity]) {
+    const s = computeTargetPulseState(t);
+    assert.ok(Number.isFinite(s.breath) && s.breath >= 0 && s.breath <= 1);
+    assert.ok(Number.isFinite(s.ripple) && s.ripple >= 0 && s.ripple < 1);
+    assert.ok(Number.isFinite(s.rippleAlpha) && s.rippleAlpha >= 0 && s.rippleAlpha <= 0.82);
+    assert.ok(Number.isFinite(s.rippleExpand) && s.rippleExpand >= 2 && s.rippleExpand <= 18);
+    assert.ok(Number.isFinite(s.auraScale) && s.auraScale >= 1.65 && s.auraScale <= 2.1);
+    assert.ok(Number.isFinite(s.auraAlpha) && s.auraAlpha >= 0.52 && s.auraAlpha <= 0.92);
+    assert.ok(Number.isFinite(s.rimAlpha) && s.rimAlpha >= 0.72 && s.rimAlpha <= 1);
+    assert.ok(Number.isFinite(s.sheenAlpha) && s.sheenAlpha >= 0.06 && s.sheenAlpha <= 0.2);
+    assert.ok(Number.isFinite(s.bracketInset) && s.bracketInset >= 2 && s.bracketInset <= 5.5);
+  }
+
+  const a = computeTargetPulseState(0);
+  const b = computeTargetPulseState(0.35);
+  assert.notEqual(a.auraScale, b.auraScale);
+  assert.notEqual(a.auraAlpha, b.auraAlpha);
+  assert.notEqual(a.bracketInset, b.bracketInset);
+
+  const reduced = computeTargetPulseState(0.5, { reducedMotion: true });
+  assert.equal(reduced.rippleAlpha, 0);
+  assert.equal(reduced.rippleExpand, 0);
+  assert.equal(reduced.auraAlpha, 0.72);
+  assert.equal(reduced.auraScale, 1.85);
+});
+
+test('drawTargetUnderlay and drawTargetOverlay: balance save/restore across variants', () => {
+  const makeMockCtx = () => {
+    const state = { saveCount: 0, restoreCount: 0, drawImageCount: 0, strokeCount: 0, fillCount: 0 };
+    const noop = () => {};
+    return {
+      state,
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over',
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      save() { state.saveCount++; },
+      restore() { state.restoreCount++; },
+      translate: noop,
+      scale: noop,
+      beginPath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      arcTo: noop,
+      closePath: noop,
+      fill() { state.fillCount++; },
+      stroke() { state.strokeCount++; },
+      drawImage() { state.drawImageCount++; },
+    };
+  };
+  const mockCache = { targetGlowSprite: () => ({}) };
+  const b1 = { x: 40, y: 100, w: 68, h: 68, cx: 74, cy: 134 };
+  const b2 = { x: 120, y: 100, w: 68, h: 68, cx: 154, cy: 134 };
+
+  // Empty lists are no-ops
+  const cEmpty = makeMockCtx();
+  drawTargetUnderlay(cEmpty, [], 1, mockCache, 1);
+  drawTargetOverlay(cEmpty, [], 1);
+  assert.equal(cEmpty.state.saveCount, 0);
+  assert.equal(cEmpty.state.drawImageCount, 0);
+  assert.equal(cEmpty.state.strokeCount, 0);
+
+  // Single target V2 high quality
+  const c1 = makeMockCtx();
+  drawTargetUnderlay(c1, [{ b: b1, sc: 1 }], 0.25, mockCache, 2);
+  drawTargetOverlay(c1, [{ b: b1, sc: 1 }], 0.25, { isV2: true, lowQuality: false, reducedMotion: false });
+  assert.equal(c1.state.saveCount, c1.state.restoreCount);
+  assert.equal(c1.state.drawImageCount, 1);
+  assert.ok(c1.state.strokeCount >= 5);
+  assert.equal(c1.state.fillCount, 1);
+
+  // Multiple targets, intro scale < 1, classic skin, low quality
+  const c2 = makeMockCtx();
+  drawTargetUnderlay(c2, [{ b: b1, sc: 0.6 }, { b: b2, sc: 1 }], 0.1, mockCache, 1, { lowQuality: true });
+  drawTargetOverlay(c2, [{ b: b1, sc: 0.6 }, { b: b2, sc: 1 }], 0.1, { isV2: false, lowQuality: true, reducedMotion: false });
+  assert.equal(c2.state.saveCount, c2.state.restoreCount);
+  assert.equal(c2.state.drawImageCount, 2);
+  assert.ok(c2.state.strokeCount < c1.state.strokeCount * 2);
+
+  // Reduced motion skips ripple strokes
+  const c3 = makeMockCtx();
+  drawTargetOverlay(c3, [{ b: b1, sc: 1 }], 0.25, { reducedMotion: true });
+  assert.equal(c3.state.saveCount, c3.state.restoreCount);
+  assert.equal(c3.state.strokeCount, 4);
 });

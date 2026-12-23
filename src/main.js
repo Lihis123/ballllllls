@@ -8,6 +8,7 @@ import {
 } from './engine.js';
 import { getShape } from './shapes.js';
 import { drawSingularityLauncher } from './render/launcher.js';
+import { isTargetBlock, drawTargetUnderlay, drawTargetOverlay } from './render/targetBeacon.js';
 import { BALL_TYPES, BALL_MAP, MAX_LOADOUT_TYPES, sanitizeSelectedTypes, mixBallTypes, presetAllocation } from './balls.js';
 import {
   SCORE_RUSH_CLEAR_BONUS, GAUNTLET_LIVES, GAUNTLET_DEFAULT_BUDGET_PCT,
@@ -43,6 +44,9 @@ import {
   QualityGovernor,
 } from './render/settings.js';
 import { ParticlePool, trailEmitChance } from './render/particles.js';
+
+const reducedMotionQuery = typeof window !== 'undefined' ? window.matchMedia?.('(prefers-reduced-motion: reduce)') : null;
+const isReducedMotion = () => Boolean(reducedMotionQuery?.matches);
 import { rr, drawIcon, drawIconV2, hexLuminance } from './render/icons.js';
 import { RenderCache } from './render/cache.js';
 import { classicSkin } from './render/skins/classic.js';
@@ -1828,21 +1832,23 @@ function render(nowMs) {
 
       if (info.firstHit && info.firstHitPoint && (info.firstHitDist == null || info.firstHitDist <= PREVIEW_MAX_DIST)) {
         const fp = info.firstHitPoint, fh = info.firstHit;
+        const firstHitIsTarget = isTargetBlock(sim.targetGids, fh);
         const retAlpha = info.firstHitDist != null ? clamp(alphaAt(info.firstHitDist) * 1.3, 0.25, 1) : 1;
         ctx.save();
         ctx.globalAlpha = retAlpha;
         const pr = 13 + Math.sin(t * 6) * 2.5;
-        ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 3;
+        ctx.strokeStyle = firstHitIsTarget ? '#ffe566' : '#ffd23f'; ctx.lineWidth = 3;
         ctx.beginPath(); ctx.arc(fp.x, fp.y, pr, 0, Math.PI * 2); ctx.stroke();
+        ctx.strokeStyle = firstHitIsTarget ? '#ff5478' : '#ffd23f';
         ctx.beginPath(); ctx.arc(fp.x, fp.y, pr + 7, t * 2, t * 2 + 1.9); ctx.stroke();
-        const label = `${fh.def.name}${fh.def.utility ? '' : ` · HP ${Math.max(0, Math.ceil(fh.hp))}${fh.shield ? ` +S${fh.shield}` : ''}`}`;
+        const label = `${firstHitIsTarget ? 'TARGET · ' : ''}${fh.def.name}${fh.def.utility ? '' : ` · HP ${Math.max(0, Math.ceil(fh.hp))}${fh.shield ? ` +S${fh.shield}` : ''}`}`;
         ctx.font = '800 15px system-ui';
         const tw = ctx.measureText(label).width + 20;
         const chipX = clamp(fp.x - tw / 2, 8, FIELD_W - tw - 8);
         const chipY = clamp(fp.y - 52, 6, FIELD_H - 40);
         rr(ctx, chipX, chipY, tw, 30, 10);
         ctx.fillStyle = 'rgba(8,4,24,0.85)'; ctx.fill();
-        ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 2; ctx.stroke();
+        ctx.strokeStyle = firstHitIsTarget ? '#ff5478' : '#ffd23f'; ctx.lineWidth = 2; ctx.stroke();
         ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.fillText(label, chipX + tw / 2, chipY + 16);
         ctx.textBaseline = 'alphabetic';
@@ -1857,13 +1863,31 @@ function render(nowMs) {
   const pxScale = Math.max(0.5, view.scale * view.dpr);
   const sheenWave = (t * 0.65) % 4.6;
   const sheenOn = skin.id === 'v2' && profile.sheenEnabled;
-  for (const b of sim.blocks) {
-    if (!b.alive) continue;
+  const lowQuality = profile.tier >= 2;
+  const reducedMotion = isReducedMotion();
+  const blockIntroScale = (b) => {
     const local = (introNow - levelStartAt) / 1000 - (b.row * 0.07 + b.col * 0.025);
-    if (local < 0 && screen === 'game') continue;
+    if (local < 0 && screen === 'game') return null;
     const k = clamp(local / 0.45, 0, 1);
     const ease = 1 + 2.7 * Math.pow(k - 1, 3) + 1.7 * Math.pow(k - 1, 2); // easeOutBack
-    const sc = k >= 1 ? 1 : Math.max(0.05, ease);
+    return k >= 1 ? 1 : Math.max(0.05, ease);
+  };
+  const visibleTargets = [];
+  if (sim.targetGids && sim.targetGids.length > 0) {
+    for (const b of sim.blocks) {
+      if (!b.alive || !isTargetBlock(sim.targetGids, b)) continue;
+      const sc = blockIntroScale(b);
+      if (sc === null) continue;
+      visibleTargets.push({ b, sc });
+    }
+    if (visibleTargets.length > 0) {
+      drawTargetUnderlay(ctx, visibleTargets, t, renderCache, pxScale, { lowQuality, reducedMotion });
+    }
+  }
+  for (const b of sim.blocks) {
+    if (!b.alive) continue;
+    const sc = blockIntroScale(b);
+    if (sc === null) continue;
     let sheenAlpha = 0;
     if (sheenOn && !b.def.utility) {
       const dist = Math.abs((b.col * 0.18 + b.row * 0.28) - sheenWave);
@@ -1878,6 +1902,9 @@ function render(nowMs) {
       disabled: b.disabled, seed: b.uid, pixelScale: pxScale, sheenAlpha,
     });
     ctx.restore();
+  }
+  if (visibleTargets.length > 0) {
+    drawTargetOverlay(ctx, visibleTargets, t, { isV2: skin.id === 'v2', lowQuality, reducedMotion });
   }
 
   // zap lines (2-pass stroke, zero shadowBlur)
@@ -2034,6 +2061,7 @@ function updateHUD() {
   if (!sim) return;
   setText('hud-blocks-label', sim.targetGids ? 'TARGETS' : 'BLOCKS');
   setText('hud-blocks', String(sim.targetGids ? remainingTargets(sim) : remainingDestructible(sim)));
+  $('hud-blocks').parentElement?.classList.toggle('is-target', Boolean(sim.targetGids));
   const ballsLeft = sim.phase === 'aim' ? sim.pending : sim.pending + sim.balls.length;
   setText('hud-balls', String(ballsLeft));
   setText('hud-score', sim.score.toLocaleString());
@@ -2196,6 +2224,29 @@ function frame(nowMs) {
         (Math.random() - 0.5) * 40, -120 - Math.random() * 80,
         0.45, 3.4, Math.random() < 0.5 ? '#ff9a3d' : '#ffd23f',
       );
+    }
+  }
+  // target beacon ambient sparkles
+  if (sim && pScale > 0 && !isReducedMotion() && sim.targetGids?.length > 0) {
+    const aliveTargets = sim.blocks.filter(b => b.alive && isTargetBlock(sim.targetGids, b));
+    const spawnChance = Math.min(0.055, 0.14 / Math.max(1, aliveTargets.length)) * pScale;
+    for (const b of aliveTargets) {
+      if (Math.random() < spawnChance) {
+        const edge = Math.floor(Math.random() * 4);
+        const px = edge === 0 ? b.x + Math.random() * b.w
+          : edge === 1 ? b.x + b.w + 3
+            : edge === 2 ? b.x + Math.random() * b.w
+              : b.x - 3;
+        const py = edge === 0 ? b.y - 3
+          : edge === 1 ? b.y + Math.random() * b.h
+            : edge === 2 ? b.y + b.h + 3
+              : b.y + Math.random() * b.h;
+        particlePool.spawn(
+          px, py,
+          (Math.random() - 0.5) * 26, -24 - Math.random() * 34,
+          0.55 + Math.random() * 0.25, 2.8, Math.random() < 0.65 ? '#ffe87c' : '#ff6b93',
+        );
+      }
     }
   }
 
