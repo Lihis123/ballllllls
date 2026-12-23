@@ -708,13 +708,28 @@ function showGameUI(on) {
   if (!on || spectating) $('aim-banner').classList.add('hidden');
   resize(); // stage size just changed — refit the field in the same frame
 }
+function syncMenuVideo() {
+  const menuVideo = $('menu-video');
+  const menuScreen = $('screen-menu');
+  if (!menuVideo || !menuScreen) return;
+  const shouldPlay = !menuScreen.classList.contains('hidden') && !document.hidden && !isReducedMotion();
+  if (shouldPlay) {
+    const p = menuVideo.play();
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+  } else {
+    try { menuVideo.pause(); } catch {}
+  }
+}
+reducedMotionQuery?.addEventListener?.('change', syncMenuVideo);
 function hideScreens() {
   for (const id of ['screen-menu', 'screen-modes', 'screen-forge', 'screen-levels', 'screen-how', 'screen-blocks', 'screen-pause', 'screen-settings', 'screen-result'])
     $(id).classList.add('hidden');
+  syncMenuVideo();
 }
 function openScreen(id) {
   hideScreens();
   if (id) $(id).classList.remove('hidden');
+  syncMenuVideo();
 }
 
 // ---------------- aiming / input ----------------
@@ -1123,6 +1138,7 @@ function pauseGame() {
 function resumeGame() { paused = false; pauseFrameRendered = false; hideScreens(); }
 document.addEventListener('visibilitychange', () => {
   if (mode !== 'race' && document.hidden && screen === 'game' && sim && sim.phase === 'firing') pauseGame();
+  syncMenuVideo();
 });
 
 let endlessNextAction = null; // set by showResult() in endless mode; consumed here exactly once
@@ -3624,6 +3640,7 @@ syncMultiplayerChrome();
 resetSim(LEVELS[Math.min(progress.unlocked - 1, LEVELS.length - 1)] || LEVELS[0]);
 currentLevel = sim.level;
 refreshMenuProgress();
+syncMenuVideo();
 requestAnimationFrame(frame);
 
 // Auto-open race lobby when loaded from a ?room=CODE invite link
