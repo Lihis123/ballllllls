@@ -173,6 +173,16 @@ export function validateForgeBoard(rows, { objectiveIndex = null } = {}) {
   if (stats.destructibleCount < FORGE_MIN_BLOCKS) errors.push(`Place at least ${FORGE_MIN_BLOCKS} destructible blocks.`);
   if (stats.hpTotal < FORGE_MIN_HP) errors.push(`Board needs at least ${FORGE_MIN_HP} HP (now ${stats.hpTotal}).`);
   if (stats.hpTotal > FORGE_HP_BUDGET) errors.push(`HP budget exceeded: ${stats.hpTotal}/${FORGE_HP_BUDGET}.`);
+  let hasLocked = false, hasKey = false;
+  for (const row of norm) {
+    for (const tok of row) {
+      if (tok === '.') continue;
+      const def = BLOCK_MAP[Number(tok)];
+      if (def?.fx?.locked) hasLocked = true;
+      if (def?.fx?.key) hasKey = true;
+    }
+  }
+  if (hasLocked && !hasKey) errors.push('Locked blocks require at least one Key Block.');
   if (objectiveIndex != null && !forgeObjectiveMet(norm, objectiveIndex)) {
     errors.push(`Objective unmet: ${FORGE_OBJECTIVES[objectiveIndex % FORGE_OBJECTIVES.length].desc}`);
   }

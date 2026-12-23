@@ -547,3 +547,17 @@ test('resolveMidBurstRetry handles gauntlet, endless, score-rush, forge-duel, an
   assert.equal(resolveMidBurstRetry({ gameMode: 'race', phase: 'firing' }), 'reset-count-attempt');
   assert.equal(resolveMidBurstRetry({ gameMode: 'target-hunt', phase: 'firing' }), 'reset-count-attempt');
 });
+
+test('validateForgeBoard rejects locked blocks without a key block', () => {
+  const noKey = forgeRowsWith([[0, 0, 86], [0, 1, 4], [0, 2, 4], [0, 3, 4]]);
+  const bad = validateForgeBoard(noKey);
+  assert.equal(bad.ok, false);
+  assert.ok(bad.errors.some((e) => /Key Block/i.test(e)), bad.errors.join('; '));
+
+  const noKeyVault = forgeRowsWith([[0, 0, 87], [0, 1, 4], [0, 2, 4]]);
+  assert.equal(validateForgeBoard(noKeyVault).ok, false);
+
+  const withKey = forgeRowsWith([[0, 0, 86], [0, 1, 85], [0, 2, 4], [0, 3, 4]]);
+  const ok = validateForgeBoard(withKey);
+  assert.equal(ok.ok, true, ok.errors.join('; '));
+});

@@ -72,3 +72,46 @@ test('endless generator produces valid levels from the full catalogue', () => {
     assert.deepEqual(generateEndless(seed).rows, lvl.rows);
   }
 });
+
+test('endless generator pairs every locked block with a key and avoids mirror-sealed blocks', () => {
+  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  const isMirror = t => t === '31' || t === '32';
+  const isUtility = t => ['31', '32', '41', '51', '55', '58'].includes(t);
+  for (let seed = 1; seed <= 1000; seed++) {
+    const lvl = generateEndless(seed);
+    const flat = lvl.rows.flat();
+    const hasLocked = flat.includes('86') || flat.includes('87');
+    if (hasLocked) {
+      assert.ok(flat.includes('85'), `seed ${seed} has locked block without key`);
+    }
+    const reached = Array.from({ length: 6 }, () => Array(9).fill(false));
+    const q = [];
+    for (let c = 0; c < 9; c++) {
+      for (const r of [0, 5]) {
+        if (!isMirror(lvl.rows[r][c]) && !reached[r][c]) {
+          reached[r][c] = true;
+          q.push([r, c]);
+        }
+      }
+    }
+    while (q.length) {
+      const [r, c] = q.shift();
+      for (const [dr, dc] of dirs) {
+        const nr = r + dr, nc = c + dc;
+        if (nr < 0 || nr >= 6 || nc < 0 || nc >= 9 || reached[nr][nc]) continue;
+        if (isMirror(lvl.rows[nr][nc])) continue;
+        reached[nr][nc] = true;
+        q.push([nr, nc]);
+      }
+    }
+    for (let r = 0; r < 6; r++) {
+      for (let c = 0; c < 9; c++) {
+        const t = lvl.rows[r][c];
+        if (t !== '.' && !isUtility(t)) {
+          assert.ok(reached[r][c], `seed ${seed} block ${t} at (${r},${c}) is sealed by mirrors`);
+        }
+      }
+    }
+    assert.deepEqual(generateEndless(seed).rows, lvl.rows, `seed ${seed} determinism`);
+  }
+});

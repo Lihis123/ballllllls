@@ -666,6 +666,106 @@ export function generateEndless(seed) {
     }
     rows.push(row);
   }
+  // Guarantee every Locked Block (86/87) has at least one Key Block (85).
+  const hasLocked = rows.some(row => row.some(t => t === '86' || t === '87'));
+  const hasKey = rows.some(row => row.some(t => t === '85'));
+  if (hasLocked && !hasKey) {
+    const innerEmpty = [];
+    const allEmpty = [];
+    for (let r = 0; r < 6; r++) {
+      for (let c = 0; c < 9; c++) {
+        if (rows[r][c] === '.') {
+          allEmpty.push([r, c]);
+          if (r >= 1 && c >= 1 && c <= 7) innerEmpty.push([r, c]);
+        }
+      }
+    }
+    const emptySlots = innerEmpty.length ? innerEmpty : allEmpty;
+    if (emptySlots.length) {
+      const [kr, kc] = pick(emptySlots);
+      rows[kr][kc] = '85';
+      hpTotal += hpOf(85);
+    } else {
+      const nonLocked = [];
+      const locked = [];
+      for (let r = 0; r < 6; r++) {
+        for (let c = 0; c < 9; c++) {
+          const t = rows[r][c];
+          const gid = Number(t);
+          if (t === '86' || t === '87') locked.push([r, c]);
+          else if (!utils.includes(gid)) nonLocked.push([r, c]);
+        }
+      }
+      const fallbacks = nonLocked.length ? nonLocked : locked;
+      if (fallbacks.length) {
+        const [kr, kc] = pick(fallbacks);
+        hpTotal += hpOf(85) - hpOf(Number(rows[kr][kc]));
+        rows[kr][kc] = '85';
+      }
+    }
+  }
+  // Prevent indestructible mirrors (31/32) from sealing off any destructible block.
+  const isMirrorWall = t => t === '31' || t === '32';
+  const isDestructible = t => t !== '.' && !utils.includes(Number(t));
+  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  for (let iter = 0; iter < 54; iter++) {
+    const reached = Array.from({ length: 6 }, () => Array(9).fill(false));
+    const q = [];
+    for (let c = 0; c < 9; c++) {
+      for (const r of [0, 5]) {
+        if (!isMirrorWall(rows[r][c]) && !reached[r][c]) {
+          reached[r][c] = true;
+          q.push([r, c]);
+        }
+      }
+    }
+    while (q.length) {
+      const [r, c] = q.shift();
+      for (const [dr, dc] of dirs) {
+        const nr = r + dr, nc = c + dc;
+        if (nr < 0 || nr >= 6 || nc < 0 || nc >= 9 || reached[nr][nc]) continue;
+        if (isMirrorWall(rows[nr][nc])) continue;
+        reached[nr][nc] = true;
+        q.push([nr, nc]);
+      }
+    }
+    let seedCell = null;
+    for (let r = 0; r < 6 && !seedCell; r++) {
+      for (let c = 0; c < 9; c++) {
+        if (isDestructible(rows[r][c]) && !reached[r][c]) { seedCell = [r, c]; break; }
+      }
+    }
+    if (!seedCell) break;
+    // Collect unreachable pocket and bordering mirror walls.
+    const inPocket = Array.from({ length: 6 }, () => Array(9).fill(false));
+    const pq = [seedCell];
+    inPocket[seedCell[0]][seedCell[1]] = true;
+    const borderMirrors = new Map();
+    while (pq.length) {
+      const [r, c] = pq.shift();
+      for (const [dr, dc] of dirs) {
+        const nr = r + dr, nc = c + dc;
+        if (nr < 0 || nr >= 6 || nc < 0 || nc >= 9) continue;
+        if (isMirrorWall(rows[nr][nc])) {
+          const key = `${nr},${nc}`;
+          if (!borderMirrors.has(key)) borderMirrors.set(key, [nr, nc]);
+        } else if (!inPocket[nr][nc]) {
+          inPocket[nr][nc] = true;
+          pq.push([nr, nc]);
+        }
+      }
+    }
+    const candidates = [...borderMirrors.values()];
+    if (!candidates.length) break;
+    const preferred = candidates.filter(([mr, mc]) =>
+      mr === 0 || mr === 5 || dirs.some(([dr, dc]) => {
+        const nr = mr + dr, nc = mc + dc;
+        return nr >= 0 && nr < 6 && nc >= 0 && nc < 9 && reached[nr][nc];
+      })
+    );
+    const [mr, mc] = (preferred.length ? preferred : candidates)[0];
+    rows[mr][mc] = '.';
+  }
   if (hpTotal < 20) return generateEndless(seed + 1);
   const candidates = SHAPES.filter(sh => sh.id !== 'rect' && shapeFitsLevel(sh, { rows }));
   const shape = candidates.length ? pick(candidates).id : 'gable-pinch';

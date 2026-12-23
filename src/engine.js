@@ -116,6 +116,9 @@ export function createSimulation(level, { seed = 1, loadout = null, allocation =
       if (!b.utility) sim.totalDestructible++;
     });
   });
+  if (sim.blocks.some(b => b.locked) && !sim.blocks.some(b => b.def.fx.key)) {
+    sim.unlocked = true;
+  }
   if (sim.targetGids) {
     sim.totalTargets = sim.blocks.filter(b => !b.utility && sim.targetGids.includes(b.gid)).length;
   }

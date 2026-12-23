@@ -108,6 +108,15 @@ test('locked blocks are invulnerable until the key dies', () => {
   assert.ok(damageBlock(sim, locked, 1, { kind: 'hit' }) >= 1);
 });
 
+test('locked block without any key block auto-unlocks so the level cannot softlock', () => {
+  const sim = createSimulation(lvl(['. . . . 86 . . . .'], 5), { seed: 1 });
+  assert.equal(sim.unlocked, true);
+  const locked = block(sim, 86);
+  assert.ok(damageBlock(sim, locked, 1, { kind: 'hit' }) >= 1);
+  const win = simulate(lvl(['. . . . 86 . . . .'], 8), 0, { maxTime: 15 });
+  assert.equal(win.result, 'win');
+});
+
 test('shield absorbs before hp; armour reduces damage', () => {
   const sim = createSimulation(lvl(['. . 91 . 92 . . . .']), { seed: 1 });
   const aegis = block(sim, 91);
