@@ -1,7 +1,7 @@
 {
   "name": "ballllllls",
   "version": "1.0.0",
-  "description": "BALLLLLLLS! — aim carefully, fire ONE burst of bouncing balls, destroy every block. 100 block types, 35 levels, endless mode. Web PWA + Capacitor (iOS/Android) + desktop.",
+  "description": "BALLLLLLLS! - aim carefully, fire ONE burst of bouncing balls, destroy every block. 100 block types, 150 levels, endless mode. Web PWA + Capacitor (iOS/Android) + desktop.",
   "type": "module",
   "private": true,
   "scripts": {

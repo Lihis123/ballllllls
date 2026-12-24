@@ -1,6 +1,6 @@
 // Shared constants and pure helpers for BALLLLLLLS! global online highscores.
 // Zero DOM / Cloudflare dependencies so it runs identically in Workers, browsers, and Node tests.
-import { sanitizePlayerName } from './protocol.js';
+import { TOTAL_CAMPAIGN_LEVELS, sanitizePlayerName } from './protocol.js';
 
 export const LEADERBOARD_LIMIT_DEFAULT = 50;
 export const LEADERBOARD_LIMIT_MAX = 100;
@@ -21,13 +21,13 @@ export const BOARD_META = {
   'score-rush': { label: 'Score Rush', desc: 'Highest total score across 5 one-burst boards.' },
   gauntlet: { label: 'Gauntlet', desc: '3 lives, cut burst budget — ranked by boards cleared then score.' },
   'target-hunt': { label: 'Target Hunt', desc: 'Ranked by targets eliminated then score.' },
-  campaign: { label: 'Campaign', desc: 'Combined best score across all 100 campaign levels.' },
+  campaign: { label: 'Campaign', desc: `Combined best score across all ${TOTAL_CAMPAIGN_LEVELS} campaign levels.` },
   'forge-duel': { label: 'Forge Duel', desc: 'Highest solo Forge Duel builder score.' },
 };
 
 const MAX_SCORE = 50_000_000;
 const MAX_DEPTH = 10_000;
-const MAX_STARS = 300;
+const MAX_STARS = TOTAL_CAMPAIGN_LEVELS * 3;
 const PLAYER_ID_RE = /^[a-zA-Z0-9_-]{8,48}$/;
 const DAILY_BOARD_RE = /^endless-duel:(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$/;
 
@@ -93,7 +93,7 @@ function maxClearsForBoard(baseBoard) {
     baseBoard === 'target-hunt' ||
     baseBoard === 'score-rush'
   ) {
-    return 100;
+    return TOTAL_CAMPAIGN_LEVELS;
   }
   if (baseBoard === 'forge-duel') return 1000;
   return MAX_DEPTH;
@@ -265,5 +265,5 @@ export function formatLeaderboardMetric(baseBoard, entry) {
   if (baseBoard === 'forge-duel') {
     return { primary: `${score.toLocaleString()} pts`, secondary: `${clears} board${clears === 1 ? '' : 's'}` };
   }
-  return { primary: `${score.toLocaleString()} pts`, secondary: `${clears}/100 lvls · ${stars}★` };
+  return { primary: `${score.toLocaleString()} pts`, secondary: `${clears}/${TOTAL_CAMPAIGN_LEVELS} lvls · ${stars}★` };
 }

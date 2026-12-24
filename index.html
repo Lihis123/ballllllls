@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#0b0620">
-<meta name="description" content="BALLLLLLLS! — aim carefully, fire ONE burst of bouncing balls, destroy every block. 100 block types, 100 levels, endless mode. iOS, Android & PC.">
+<meta name="description" content="BALLLLLLLS! — aim carefully, fire ONE burst of bouncing balls, destroy every block. 100 block types, 150 levels, endless mode. iOS, Android & PC.">
 <title>BALLLLLLLS! — One-Burst Block Breaker</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="assets/icon-512.png" type="image/png">
@@ -128,7 +128,7 @@
         </div>
         <div class="howto-card">
           <h3>Pick your balls</h3>
-          <p>Before firing, click up to <b>3 ball types</b> in the <b>LOADOUT</b> panel: mix <b>Standard</b> balls with <b>Swarm</b> (tiny/fast), <b>Heavy</b> (3 damage), <b>Piercer</b> (through 3 blocks), <b>Explosive</b> tips, <b>Splitter</b> balls that birth extras, <b>Frost</b> chill (+2 damage taken) and <b>Ember</b> ignites. Selected types automatically alternate in order (1, 2, 3, 1, 2, 3…) to fill the level's point budget — costlier types fire fewer balls, and Standard-only is always legal.</p>
+          <p>Before firing, click up to <b>3 ball types</b> in the <b>LOADOUT</b> panel: mix <b>Standard</b> balls with <b>Swarm</b> (tiny/fast), <b>Heavy</b> (3 damage, ignores armor, ×1.5 vs shields), <b>Piercer</b> (through 5 blocks), <b>Explosive</b> tips (full 3 AoE within 140px), <b>Splitter</b> balls that birth 2 short-lived extras, <b>Frost</b> pocket chill (+2 damage taken) and <b>Ember</b> stackable burn. Selected types automatically alternate in order (1, 2, 3, 1, 2, 3…) to fill the level's point budget — costlier types fire fewer balls, and Standard-only is always legal.</p>
         </div>
         <div class="howto-card">
           <h3>Chain the chaos</h3>
@@ -468,6 +468,7 @@
                 <option value="30">30 levels</option>
                 <option value="50">50 levels</option>
                 <option value="100">100 levels</option>
+                <option value="150">150 levels</option>
               </select>
             </div>
             <div id="race-course-mode-wrap" class="race-field">
@@ -479,8 +480,8 @@
               </select>
             </div>
             <div id="race-start-level-wrap" class="race-field race-field-full">
-              <label for="race-start-level">Start Level (1–100)</label>
-              <input id="race-start-level" type="number" min="1" max="100" value="1">
+              <label for="race-start-level">Start Level (1–150)</label>
+              <input id="race-start-level" type="number" min="1" max="150" value="1">
             </div>
             <div id="race-seed-wrap" class="race-field race-field-full" hidden>
               <label for="race-seed">Seed (optional)</label>

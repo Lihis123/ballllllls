@@ -156,10 +156,12 @@ function spawnBall(sim, x, y, vx, vy, opts = {}) {
     typeId: def.id, r: def.radius,
     speedFactor: opts.speedFactor != null ? opts.speedFactor : def.speedFactor,
     dmgBonus: opts.dmgBonus != null ? opts.dmgBonus : (def.dmgBonus || 0),
-    pierceLimit: def.pierceLimit || 0, maxLife: def.life || 12,
+    pierceLimit: def.pierceLimit || 0, maxLife: opts.life != null ? opts.life : (def.life || 12),
+    armorPierce: !!def.armorPierce, shieldMul: def.shieldMul || 1,
     burnOnHit: def.burnOnHit, chillOnHit: def.chillOnHit,
     explodeOnHit: def.explodeOnHit, splitOnHit: def.splitOnHit,
     splitUsed: false, explosionUsed: false,
+    explosionsLeft: def.explodeOnHit ? (def.explodeOnHit.charges || 1) : 0,
     life: 0, bounces: 0,
     pierced: new Set(), phaseThrough: new Set(), gateHits: new Set(), portalCd: new Map(),
     vertStreak: 0, justBounced: false,
@@ -187,6 +189,7 @@ function burstSpawn(sim, cx, cy, baseVx, baseVy, spec, sourceBall, opts = {}) {
     const b = spawnBall(sim, clamped.x, clamped.y, vx, vy, {
       dmgBonus: sourceBall ? (sourceBall.dmgBonus || 0) : 0,
       typeId: opts.childType || 'standard',
+      life: spec.childLife != null ? spec.childLife : undefined,
     });
     if (b) made.push(b);
   };
@@ -248,12 +251,15 @@ export function damageBlock(sim, block, rawDmg, opts = {}) {
   let dmg = rawDmg;
   if (kind === 'hit' && block.chillT > 0) dmg += block.chillBonus;
   if (block.shield > 0) {
-    const absorbed = Math.min(block.shield, dmg);
-    block.shield -= absorbed; dmg -= absorbed;
+    const sMul = opts.sourceBall?.shieldMul || 1;
+    const effDmg = dmg * sMul;
+    const absorbed = Math.min(block.shield, effDmg);
+    block.shield -= absorbed;
+    dmg = sMul > 1 ? Math.max(0, effDmg - absorbed) / sMul : effDmg - absorbed;
     ev(sim, { kind: 'shieldHit', x: block.cx, y: block.cy, shieldLeft: block.shield });
     if (dmg <= 0) { block.lastHitT = sim.time; return absorbed; }
   }
-  if (block.armor > 0 && (kind === 'hit' || kind === 'explosion')) dmg = Math.max(1, dmg - block.armor);
+  if (block.armor > 0 && (kind === 'hit' || kind === 'explosion') && !opts.sourceBall?.armorPierce) dmg = Math.max(1, dmg - block.armor);
   block.hp -= dmg;
   block.lastHitT = sim.time; block.flashT = 0.12;
   ev(sim, { kind: kind === 'explosion' ? 'blastHit' : 'hit', x: block.cx, y: block.cy, dmg: Math.round(dmg * 10) / 10, gid: block.gid });
@@ -301,7 +307,7 @@ function triggerExplosion(sim, x, y, spec, originBlock) {
     targets = sim.blocks.filter(b => b.alive && Math.hypot(b.cx - x, b.cy - y) <= spec.r);
     targets.forEach(b => {
       const dist = Math.hypot(b.cx - x, b.cy - y);
-      hurt(b, dist > spec.r * 0.6 ? Math.max(1, spec.dmg - 2) : spec.dmg);
+      hurt(b, !spec.noFalloff && dist > spec.r * 0.6 ? Math.max(1, spec.dmg - 2) : spec.dmg);
     });
     targets = [];
   }
@@ -404,23 +410,42 @@ function applyOnHit(sim, block, ball, dmg) {
 // processDeaths. Field checks make hand-made balls (tests) safe no-ops.
 function applyBallOnHit(sim, block, ball) {
   if (ball.chillOnHit) {
-    block.chillT = Math.max(block.chillT || 0, ball.chillOnHit.dur);
-    block.chillBonus = ball.chillOnHit.bonus || 0;
+    const applyChill = target => {
+      target.chillT = Math.max(target.chillT || 0, ball.chillOnHit.dur);
+      target.chillBonus = Math.max(target.chillBonus || 0, ball.chillOnHit.bonus || 0);
+    };
+    applyChill(block);
+    if (ball.chillOnHit.r) {
+      for (const other of sim.blocks) {
+        if (!other.alive || other.utility || other === block) continue;
+        if (Math.hypot(other.cx - block.cx, other.cy - block.cy) <= ball.chillOnHit.r) {
+          applyChill(other);
+        }
+      }
+    }
   }
   if (ball.burnOnHit) {
+    const flamBonus = block.def.fx.flammable ? 1 : 0;
+    const baseDps = ball.burnOnHit.dps + flamBonus;
+    const maxDps = (ball.burnOnHit.maxDps || ball.burnOnHit.dps) + flamBonus;
     block.burnT = Math.max(block.burnT || 0, ball.burnOnHit.dur);
-    block.burnDps = Math.max(block.burnDps || 0, ball.burnOnHit.dps);
+    if (ball.burnOnHit.maxDps && block.burnDps > 0) {
+      block.burnDps = Math.min(maxDps, block.burnDps + baseDps);
+    } else {
+      block.burnDps = Math.max(block.burnDps || 0, baseDps);
+    }
   }
-  if (ball.explodeOnHit && !ball.explosionUsed) {
-    ball.explosionUsed = true;
+  if (ball.explodeOnHit && ball.explosionsLeft > 0) {
+    ball.explosionsLeft--;
+    if (ball.explosionsLeft <= 0) ball.explosionUsed = true;
     ev(sim, { kind: 'ballExplode', x: block.cx, y: block.cy });
     triggerExplosion(sim, block.cx, block.cy,
-      { r: ball.explodeOnHit.r, dmg: ball.explodeOnHit.dmg, mode: 'radius' }, block);
+      { r: ball.explodeOnHit.r, dmg: ball.explodeOnHit.dmg, mode: 'radius', noFalloff: !!ball.explodeOnHit.noFalloff }, block);
   }
   if (ball.splitOnHit && !ball.splitUsed) {
     ball.splitUsed = true;
     burstSpawn(sim, block.cx, block.cy, ball.vx, ball.vy,
-      { n: ball.splitOnHit.n || 2, pattern: 'splitPair' }, ball);
+      { n: ball.splitOnHit.n || 2, pattern: 'splitPair', childLife: ball.splitOnHit.childLife }, ball);
   }
 }
 
@@ -490,7 +515,11 @@ function triggerGate(sim, block, ball) {
       : { x: ball.x + ox, y: ball.y + oy };
     const c = spawnBall(sim, clamped.x, clamped.y, vx, vy,
       { dmgBonus: ball.dmgBonus || 0, speedFactor: ball.speedFactor, typeId: ball.typeId });
-    if (c) { c.splitUsed = !!ball.splitUsed; c.explosionUsed = !!ball.explosionUsed; }
+    if (c) {
+      c.splitUsed = true; // prevent pre-split Splitter cloning exploit through gates
+      c.explosionUsed = !!ball.explosionUsed;
+      c.explosionsLeft = ball.explosionsLeft || 0;
+    }
     return c;
   };
   if (g.mode === 'clone') {
@@ -839,6 +868,9 @@ export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null,
   const R = ballDef.radius;
   const dmgPerHit = 1 + (ballDef.dmgBonus || 0);
   const pierceLimit = ballDef.pierceLimit || 0;
+  const unlocked = opts.unlocked != null
+    ? !!opts.unlocked
+    : !blocks.some(b => b.alive && b.def?.fx?.key);
   const clone = new Map();
   for (const b of blocks) if (b.alive) clone.set(b.uid, { hp: b.hp, shield: b.shield || 0, cycle: b.cycleIdx || 0, alive: true });
   const solid = blocks.filter(b => b.alive && !b.def.fx.gate && !b.def.fx.portal);
@@ -996,7 +1028,7 @@ export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null,
           damageClone(b);
           continue; // passes through: no bounce point
         }
-        if (pierceLimit > 0 && !pierced.has(b.uid) && pierced.size < pierceLimit && !b.utility) {
+        if (pierceLimit > 0 && !pierced.has(b.uid) && pierced.size < pierceLimit && !b.utility && !(b.locked && !unlocked)) {
           pierced.add(b.uid);
           phaseThrough.add(b.uid);
           damageClone(b);

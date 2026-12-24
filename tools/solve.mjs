@@ -5,7 +5,7 @@
 import { LEVELS } from '../src/levels.js';
 import { simulate, remainingDestructible, MAX_AIM_DEG } from '../src/engine.js';
 
-const from = Number(process.argv[2] || 1), to = Number(process.argv[3] || 30);
+const from = Number(process.argv[2] || 1), to = Number(process.argv[3] || 150);
 const step = Number(process.argv[4] || 2);
 for (const lvl of LEVELS.filter(l => l.id >= from && l.id <= to)) {
   const wins = [];

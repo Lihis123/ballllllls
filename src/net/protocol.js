@@ -4,9 +4,9 @@
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const ROOM_CODE_LENGTH = 4;
 export const MAX_ROOM_PLAYERS = 4;
-export const TOTAL_CAMPAIGN_LEVELS = 100;
+export const TOTAL_CAMPAIGN_LEVELS = 150;
 export const MIN_RACE_LEVELS = 1;
-export const MAX_RACE_LEVELS = 100;
+export const MAX_RACE_LEVELS = 150;
 export const DEFAULT_RACE_LEVELS = 10;
 export const COURSE_MODES = ['campaign', 'escalating', 'random'];
 export const GAME_MODES = ['race', 'score-rush', 'gauntlet', 'target-hunt', 'endless-duel', 'forge-duel'];

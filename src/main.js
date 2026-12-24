@@ -1777,6 +1777,7 @@ function render(nowMs) {
       const pts = previewTrajectory(sim.blocks, aimAngle, PREVIEW_MAX_BOUNCES, info, {
         ballType: sim.spawnQueue && sim.spawnQueue[0],
         arena: sim.arena,
+        unlocked: sim.unlocked,
         maxDist: PREVIEW_MAX_DIST,
       });
       previewCache = { key: pKey, pts, info };
@@ -3249,7 +3250,7 @@ $('race-lock-loadout').addEventListener('change', e => hostUpdateLobby({ lockLoa
 $('race-level-count').addEventListener('change', e => hostUpdateLobby({ levelCount: +e.target.value }));
 $('race-course-mode').addEventListener('change', e => hostUpdateLobby({ courseMode: e.target.value }));
 $('race-start-level').addEventListener('change', e => {
-  const clamped = Math.max(1, Math.min(100, Math.floor(Number(e.target.value)) || 1));
+  const clamped = Math.max(1, Math.min(LEVELS.length, Math.floor(Number(e.target.value)) || 1));
   e.target.value = String(clamped);
   hostUpdateLobby({ startLevel: clamped });
 });

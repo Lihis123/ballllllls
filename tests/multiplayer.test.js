@@ -65,8 +65,8 @@ test('sanitizePlayerName and hashSeedString', () => {
 test('buildRaceLevelIds: campaign, escalating, random all valid and unique', () => {
   const validIds = new Set(LEVELS.map((l) => l.id));
 
-  const seq = buildRaceLevelIds({ levelCount: 5, courseMode: 'campaign', startLevel: 98 });
-  assert.deepEqual(seq, [98, 99, 100, 1, 2]);
+  const seq = buildRaceLevelIds({ levelCount: 5, courseMode: 'campaign', startLevel: 148 });
+  assert.deepEqual(seq, [148, 149, 150, 1, 2]);
   for (const id of seq) assert.ok(validIds.has(id));
 
   const esc1 = buildRaceLevelIds({ levelCount: 10, courseMode: 'escalating', seed: 12345 });
@@ -114,7 +114,7 @@ test('game config persistence helpers: defaults, sanitize, equality, summary', (
   });
   assert.deepEqual(sanitized, {
     gameMode: 'gauntlet',
-    levelCount: 100,
+    levelCount: 150,
     courseMode: 'random',
     startLevel: 1,
     seedRaw: 'X'.repeat(32),
@@ -136,7 +136,7 @@ test('game config persistence helpers: defaults, sanitize, equality, summary', (
   });
   assert.deepEqual(invalid, {
     ...DEFAULT_GAME_CONFIG,
-    startLevel: 100,
+    startLevel: 150,
   });
 
   assert.equal(formatGameConfigSummary(DEFAULT_GAME_CONFIG), 'Race · 10 levels · Campaign (Lv 1)');

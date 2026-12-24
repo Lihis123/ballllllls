@@ -135,7 +135,7 @@ test('gauntlet budget scaling, daily seed, endless seeds, solo stage builders', 
   assert.equal(endlessSeedFor(100, 4), 104);
 
   assert.equal(buildSoloStages('score-rush', { levelCount: 5, seed: 9 }).length, 5);
-  assert.deepEqual(buildSoloStages('gauntlet', { levelCount: 3, startLevel: 99 }), [99, 100, 1]);
+  assert.deepEqual(buildSoloStages('gauntlet', { levelCount: 3, startLevel: 149 }), [149, 150, 1]);
   const targets = buildSoloStages('target-hunt', { levelCount: 4, seed: 3 });
   assert.equal(targets.length, 4);
   for (const id of targets) assert.ok(targetLevelIds().includes(id));

@@ -39,7 +39,7 @@ test('all shapes in SHAPES have valid bounds, inward normals, clear shooter zone
   }
 });
 
-test('shapeFitsLevel passes for all 100 campaign levels and 25 seeded Endless levels', () => {
+test('shapeFitsLevel passes for all 150 campaign levels and 25 seeded Endless levels', () => {
   for (const l of LEVELS) {
     assert.notEqual(l.shape, 'rect', `L${l.id} ${l.name} should use an asymmetric non-rect shape`);
     assert.ok(shapeFitsLevel(l.shape, l), `L${l.id} ${l.name} fits shape ${l.shape}`);
