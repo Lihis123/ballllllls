@@ -20,6 +20,13 @@ export class RenderCache {
     this.balls = new Map();
     this.dots = new Map();
     this.targetGlows = new Map();
+    this.launcherDocks = new Map();
+    this._probeCtx = null;
+  }
+
+  _probe() {
+    if (!this._probeCtx) this._probeCtx = makeCanvas(4, 4).getContext('2d');
+    return this._probeCtx;
   }
 
   clearTiles() {
@@ -40,6 +47,7 @@ export class RenderCache {
     this.balls.clear();
     this.dots.clear();
     this.targetGlows.clear();
+    this.launcherDocks.clear();
   }
 
   tileCanvas(skin, def, wPx, hPx) {
@@ -67,7 +75,7 @@ export class RenderCache {
     const txt = String(n);
     const fontPx = Math.max(10, Math.round(h * 0.24));
     const pillH = Math.max(12, Math.round(h * 0.32));
-    const probe = makeCanvas(4, 4).getContext('2d');
+    const probe = this._probe();
     probe.font = `800 ${fontPx}px system-ui, sans-serif`;
     const tw = Math.ceil(probe.measureText(txt).width + Math.max(10, h * 0.22));
     const pad = 2;
@@ -105,7 +113,7 @@ export class RenderCache {
     const txt = `S${n}`;
     const fontPx = Math.max(9, Math.round(h * 0.21));
     const pillH = Math.max(11, Math.round(h * 0.30));
-    const probe = makeCanvas(4, 4).getContext('2d');
+    const probe = this._probe();
     probe.font = `800 ${fontPx}px system-ui, sans-serif`;
     const tw = Math.ceil(probe.measureText(txt).width + Math.max(10, h * 0.20));
     const pad = 2;
@@ -270,5 +278,26 @@ export class RenderCache {
     if (this.targetGlows.size > 16) this.targetGlows.clear();
     this.targetGlows.set(s, cvs);
     return cvs;
+  }
+
+  // Static bottom anchor dock plinth for the Singularity Sling launcher.
+  // Bounds cover local x in [-136, 136], y in [-30, 72] (width 272, height 102).
+  launcherDockCanvas(pxScale, bakeFn) {
+    const bucket = Math.max(5, Math.min(30, Math.round((Number(pxScale) || 1) * 10)));
+    const scale = bucket / 10;
+    let entry = this.launcherDocks.get(bucket);
+    if (entry) return entry;
+    const x0 = -136, y0 = -30, w = 272, h = 102;
+    const cvs = makeCanvas(w * scale, h * scale);
+    const c = cvs.getContext('2d');
+    c.save();
+    c.scale(scale, scale);
+    c.translate(-x0, -y0);
+    bakeFn(c);
+    c.restore();
+    entry = { canvas: cvs, x0, y0, w, h };
+    if (this.launcherDocks.size > 8) this.launcherDocks.clear();
+    this.launcherDocks.set(bucket, entry);
+    return entry;
   }
 }

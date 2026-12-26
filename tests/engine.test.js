@@ -4,7 +4,7 @@ import {
   createSimulation, launch, stepSimulation, simulate, damageBlock,
   previewTrajectory, remainingDestructible, BALL_SPEED, FIELD_W, MAX_AIM_DEG,
 } from '../src/engine.js';
-import { LEVELS } from '../src/levels.js';
+import { LEVELS, generateEndless } from '../src/levels.js';
 
 const lvl = (rows, burst = 5) => ({ id: 999, name: 'test', burst, solutionAngle: 0, rows: rows.map(r => r.split(' ')) });
 const block = (sim, gid) => sim.blocks.find(b => b.gid === gid && b.alive);
@@ -356,6 +356,33 @@ test('burst fans across a narrow cone; first ball stays on the aim line', () => 
   assert.ok(Math.max(...offs) > 3, `spread reaches right: ${Math.max(...offs).toFixed(1)}`);
   assert.ok(Math.min(...offs) < -3, `spread reaches left: ${Math.min(...offs).toFixed(1)}`);
   assert.ok(offs.every(o => Math.abs(o) <= 4.6), `cone bounded: ${offs.map(o => o.toFixed(1)).join(',')}`);
+});
+
+test('spatial grid handles Splitter Armor spawned blocks cleanly', () => {
+  const sim = createSimulation(lvl(['. . . . 95 . . . .'], 2), { seed: 1 });
+  launch(sim, 0);
+  const sp = block(sim, 95);
+  damageBlock(sim, sp, 99, { kind: 'hit' });
+  stepN(sim, 1 / 60, 3);
+  const spawned = sim.blocks.filter(b => b.spawned && b.alive);
+  assert.ok(spawned.length >= 1, `${spawned.length} spawned blocks`);
+  assert.ok(sim.spawnedBlocks.length === spawned.length);
+  const target = spawned[0];
+  const ball = manualBall(sim, target.cx, target.y + target.h + 30, 0, -BALL_SPEED);
+  stepN(sim, 1 / 240, 40);
+  assert.equal(target.alive, false, 'ball collides with spawned block in spatial grid');
+  void ball;
+});
+
+test('generateEndless tightens burst with depth while staying bounded', () => {
+  const d1 = generateEndless(42, 1);
+  const d5 = generateEndless(42, 5);
+  const d15 = generateEndless(42, 15);
+  assert.deepEqual(d1.rows, d5.rows, 'same seed produces identical rows');
+  assert.ok(d1.burst >= 12 && d1.burst <= 80);
+  assert.ok(d5.burst <= d1.burst, `depth 5 burst (${d5.burst}) <= depth 1 (${d1.burst})`);
+  assert.ok(d15.burst <= d5.burst, `depth 15 burst (${d15.burst}) <= depth 5 (${d5.burst})`);
+  assert.ok(d15.burst >= 12, `depth 15 burst (${d15.burst}) >= 12`);
 });
 
 test('soak: random angles never crash, NaN, or hang on any campaign level', () => {

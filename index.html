@@ -17,7 +17,10 @@
   <header id="hud" class="hidden">
     <button id="btn-back" class="icon-btn" aria-label="Back to menu">‹</button>
     <div id="hud-level">
-      <div id="hud-name">Level 1</div>
+      <div class="hud-title-row">
+        <div id="hud-name">Level 1</div>
+        <span id="hud-mode-pill" class="hud-mode-pill hidden"></span>
+      </div>
       <div id="hud-sub">Destroy all blocks</div>
     </div>
     <div class="hud-stats">
@@ -55,6 +58,7 @@
       <span class="loadout-hint">Pick up to 3 · auto-mixes 1→2→3</span>
     </div>
     <div id="loadout-rows" class="loadout-rows"></div>
+    <div id="loadout-desc" class="loadout-desc"></div>
   </aside>
 
   <!-- Aim / fire controls -->
@@ -111,8 +115,21 @@
   <!-- LEVEL SELECT -->
   <section id="screen-levels" class="screen hidden">
     <div class="panel list-panel">
-      <div class="panel-head"><h2>Select Level</h2><button class="icon-btn close-btn" data-close>✕</button></div>
+      <div class="panel-head">
+        <div class="panel-head-title">
+          <h2>Select Level</h2>
+          <span id="level-summary" class="panel-meta-pill"></span>
+        </div>
+        <button class="icon-btn close-btn" data-close>✕</button>
+      </div>
       <p class="panel-note">Win a level to unlock the next. ★ = cleared with balls to spare.</p>
+      <div id="level-chapters" class="chapter-tabs" role="tablist" aria-label="Level chapters">
+        <button type="button" role="tab" class="chapter-tab" data-range="all" aria-selected="true">All (150)</button>
+        <button type="button" role="tab" class="chapter-tab" data-range="1-35" aria-selected="false">1–35</button>
+        <button type="button" role="tab" class="chapter-tab" data-range="36-70" aria-selected="false">36–70</button>
+        <button type="button" role="tab" class="chapter-tab" data-range="71-100" aria-selected="false">71–100</button>
+        <button type="button" role="tab" class="chapter-tab" data-range="101-150" aria-selected="false">101–150</button>
+      </div>
       <div id="level-grid"></div>
     </div>
   </section>
@@ -128,7 +145,7 @@
         </div>
         <div class="howto-card">
           <h3>Pick your balls</h3>
-          <p>Before firing, click up to <b>3 ball types</b> in the <b>LOADOUT</b> panel: mix <b>Standard</b> balls with <b>Swarm</b> (tiny/fast), <b>Heavy</b> (3 damage, ignores armor, ×1.5 vs shields), <b>Piercer</b> (through 5 blocks), <b>Explosive</b> tips (full 3 AoE within 140px), <b>Splitter</b> balls that birth 2 short-lived extras, <b>Frost</b> pocket chill (+2 damage taken) and <b>Ember</b> stackable burn. Selected types automatically alternate in order (1, 2, 3, 1, 2, 3…) to fill the level's point budget — costlier types fire fewer balls, and Standard-only is always legal.</p>
+          <p>Before firing, click up to <b>3 ball types</b> in the <b>LOADOUT</b> panel: mix <b>Standard</b> balls with <b>Swarm</b> (tiny/fast), <b>Heavy</b> (3 damage, ignores armor, ×1.5 vs shields), <b>Piercer</b> (2 dmg, through 4 blocks), <b>Explosive</b> tips (first 2 hits deal full 3 AoE within 145px), <b>Splitter</b> balls that birth 2 short-lived extras, <b>Frost</b> pocket chill (+2 damage taken within 155px for 6s) and <b>Ember</b> stackable burn with adjacent splash. Selected types automatically alternate in order (1, 2, 3, 1, 2, 3…) to fill the level's point budget — costlier types fire fewer balls, and Standard-only is always legal.</p>
         </div>
         <div class="howto-card">
           <h3>Chain the chaos</h3>
@@ -157,8 +174,10 @@
       <div class="illo-controls">
         <input id="illo-search" type="search" placeholder="Search blocks…" aria-label="Search blocks">
         <select id="illo-family" aria-label="Filter by family"></select>
+        <span id="illo-count" class="panel-meta-pill"></span>
       </div>
       <div id="illo-grid"></div>
+      <p id="illo-empty" class="panel-note hidden">No blocks match.</p>
     </div>
   </section>
 
@@ -231,6 +250,7 @@
       <p id="forge-status" class="forge-status" role="status"></p>
       <div id="forge-palette" class="forge-palette" aria-label="Block palette"></div>
       <div id="forge-grid" class="forge-grid" aria-label="Board grid, 9 by 6"></div>
+      <div id="forge-budget-bar" class="forge-budget-bar" aria-hidden="true"><div id="forge-budget-fill" class="forge-budget-fill"></div></div>
       <p id="forge-budget" class="panel-note"></p>
       <div class="race-actions">
         <button id="btn-forge-clear" type="button" class="big-btn small">CLEAR BOARD</button>
@@ -284,9 +304,9 @@
         </div>
       </div>
       <div class="setting-group setting-toggles">
-        <label class="setting-toggle"><input type="checkbox" id="opt-screenshake"> Screen shake on explosions</label>
-        <label class="setting-toggle"><input type="checkbox" id="opt-sound"> Sound effects &amp; music</label>
-        <label class="setting-toggle"><input type="checkbox" id="opt-showfps"> Show FPS &amp; frame-time overlay</label>
+        <label class="setting-toggle"><input type="checkbox" switch id="opt-screenshake"> Screen shake on explosions</label>
+        <label class="setting-toggle"><input type="checkbox" switch id="opt-sound"> Sound effects &amp; music</label>
+        <label class="setting-toggle"><input type="checkbox" switch id="opt-showfps"> Show FPS &amp; frame-time overlay</label>
       </div>
     </div>
   </section>
@@ -297,6 +317,10 @@
       <div id="result-title" class="logo small-logo">LEVEL CLEAR!</div>
       <div id="result-stars" class="stars"></div>
       <p id="result-text" class="menu-desc"></p>
+      <div id="result-progress" class="result-progress hidden">
+        <div class="result-progress-bar"><div id="result-progress-fill" class="result-progress-fill"></div></div>
+        <span id="result-progress-label" class="result-progress-label"></span>
+      </div>
       <div id="result-score" class="result-score"></div>
       <div id="result-lb-status" class="result-lb-status hidden"></div>
       <button id="btn-next" class="big-btn primary">NEXT LEVEL ›</button>

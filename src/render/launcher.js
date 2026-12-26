@@ -154,16 +154,19 @@ function drawPincerArm(c, side, flex, glowColor, lowQuality) {
   c.stroke();
 
   // Emitter clamp tip at inward face near (side * -1, -48)
-  c.save();
   if (!lowQuality) {
-    c.shadowColor = glowColor;
-    c.shadowBlur = 10;
+    c.save();
+    c.globalAlpha = 0.34;
+    c.beginPath();
+    c.arc(side * -1, -48, 9.5, 0, Math.PI * 2);
+    c.fillStyle = glowColor;
+    c.fill();
+    c.restore();
   }
   c.beginPath();
   c.arc(side * -1, -48, 4.4, 0, Math.PI * 2);
   c.fillStyle = glowColor;
   c.fill();
-  c.restore();
 
   c.beginPath();
   c.arc(side * -1, -48, 2.2, 0, Math.PI * 2);
@@ -173,47 +176,7 @@ function drawPincerArm(c, side, flex, glowColor, lowQuality) {
   c.restore();
 }
 
-export function drawSingularityLauncher(c, state = {}) {
-  const {
-    angleRad = 0,
-    recoilPx = 0,
-    launchPulse = 0,
-    aimCharge = 0,
-    dockSlide = 0,
-    aiming = true,
-    firing = false,
-    t = 0,
-    spawnQueue = null,
-    lastBallColor = '#5ce1ff',
-    skin = null,
-    renderCache = null,
-    pxScale = 1,
-    qualityTier = 0,
-  } = state;
-
-  const lowQuality = qualityTier >= 2;
-  const { chambered, dockSlots } = computeLauncherQueue(spawnQueue, dockSlide);
-  const hasBall = chambered != null;
-  const chamberDef = hasBall ? (BALL_MAP[chambered] || BALL_MAP.standard) : null;
-  const energyColor = hasBall ? chamberDef.color : (firing ? lastBallColor : '#6d4aff');
-  const arcColor = launchPulse > 0.15 ? lastBallColor : '#5ce1ff';
-  const pulse = Math.max(0, Math.min(1, launchPulse));
-  const charge = Math.max(0, Math.min(1, aimCharge));
-  const activePower = hasBall ? (aiming ? 1 : firing ? 1.15 : 0.7) : (firing ? 0.55 : 0.28);
-
-  // ================= 1. FIXED BOTTOM ANCHOR DOCK =================
-  // Soft seam under-glow along the bottom edge (y = +68)
-  if (!lowQuality) {
-    const seamG = c.createRadialGradient(0, DOCK_BOTTOM_Y, 12, 0, DOCK_BOTTOM_Y, 140);
-    seamG.addColorStop(0, `rgba(92, 225, 255, ${(0.18 + 0.14 * pulse).toFixed(3)})`);
-    seamG.addColorStop(0.55, 'rgba(116, 76, 255, 0.11)');
-    seamG.addColorStop(1, 'rgba(116, 76, 255, 0)');
-    c.fillStyle = seamG;
-    c.beginPath();
-    c.ellipse(0, DOCK_BOTTOM_Y, 140, 26, 0, Math.PI, 0, false);
-    c.fill();
-  }
-
+function drawStaticDockGeometry(c) {
   // Beveled wing trays flush to bottom edge (x: -128..+128, y: 44..68)
   c.beginPath();
   c.moveTo(-128, DOCK_BOTTOM_Y);
@@ -259,16 +222,6 @@ export function drawSingularityLauncher(c, state = {}) {
     c.stroke();
   }
 
-  // Faint magnetic conduit glow lines feeding innermost queued balls to center
-  c.strokeStyle = `rgba(92, 225, 255, ${(0.28 + 0.35 * pulse).toFixed(3)})`;
-  c.lineWidth = 2;
-  c.beginPath();
-  c.moveTo(-48, 56);
-  c.lineTo(-18, 44);
-  c.moveTo(48, 56);
-  c.lineTo(18, 44);
-  c.stroke();
-
   // Central dock pedestal seam & gold trim collar
   rr(c, -40, 36, 80, 32, 6);
   const pedG = c.createLinearGradient(-40, 0, 40, 0);
@@ -279,6 +232,102 @@ export function drawSingularityLauncher(c, state = {}) {
   c.fill();
   c.strokeStyle = 'rgba(232, 188, 92, 0.75)';
   c.lineWidth = 1.6;
+  c.stroke();
+
+  // Machined swivel neck rising from dock pedestal (y = 38) to hub (y = 0)
+  const neckG = c.createLinearGradient(-15, 0, 15, 0);
+  neckG.addColorStop(0, '#181a30');
+  neckG.addColorStop(0.5, '#525882');
+  neckG.addColorStop(1, '#181a30');
+  rr(c, -13, 14, 26, 26, 5);
+  c.fillStyle = neckG;
+  c.fill();
+  c.strokeStyle = 'rgba(200, 218, 255, 0.45)';
+  c.lineWidth = 1.4;
+  c.stroke();
+
+  // Fixed circular turret bearing collar centered at (0, 0)
+  c.beginPath();
+  c.arc(0, 0, 25, 0, Math.PI * 2);
+  const collarG = c.createRadialGradient(-6, -6, 4, 0, 0, 26);
+  collarG.addColorStop(0, '#4e557d');
+  collarG.addColorStop(0.7, '#222642');
+  collarG.addColorStop(1, '#111226');
+  c.fillStyle = collarG;
+  c.fill();
+  c.strokeStyle = 'rgba(218, 232, 255, 0.55)';
+  c.lineWidth = 1.6;
+  c.stroke();
+
+  // Bearing notches (8 machined ticks)
+  c.strokeStyle = 'rgba(232, 188, 92, 0.6)';
+  c.lineWidth = 2;
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI) / 4;
+    c.beginPath();
+    c.moveTo(Math.cos(a) * 20, Math.sin(a) * 20);
+    c.lineTo(Math.cos(a) * 24, Math.sin(a) * 24);
+    c.stroke();
+  }
+}
+
+export function drawSingularityLauncher(c, state = {}) {
+  const {
+    angleRad = 0,
+    recoilPx = 0,
+    launchPulse = 0,
+    aimCharge = 0,
+    dockSlide = 0,
+    aiming = true,
+    firing = false,
+    t = 0,
+    spawnQueue = null,
+    lastBallColor = '#5ce1ff',
+    skin = null,
+    renderCache = null,
+    pxScale = 1,
+    qualityTier = 0,
+  } = state;
+
+  const lowQuality = qualityTier >= 2;
+  const { chambered, dockSlots } = computeLauncherQueue(spawnQueue, dockSlide);
+  const hasBall = chambered != null;
+  const chamberDef = hasBall ? (BALL_MAP[chambered] || BALL_MAP.standard) : null;
+  const energyColor = hasBall ? chamberDef.color : (firing ? lastBallColor : '#6d4aff');
+  const arcColor = launchPulse > 0.15 ? lastBallColor : '#5ce1ff';
+  const pulse = Math.max(0, Math.min(1, launchPulse));
+  const charge = Math.max(0, Math.min(1, aimCharge));
+  const activePower = hasBall ? (aiming ? 1 : firing ? 1.15 : 0.7) : (firing ? 0.55 : 0.28);
+
+  // ================= 1. FIXED BOTTOM ANCHOR DOCK =================
+  // Soft seam under-glow along the bottom edge (y = +68)
+  if (!lowQuality) {
+    const seamG = c.createRadialGradient(0, DOCK_BOTTOM_Y, 12, 0, DOCK_BOTTOM_Y, 140);
+    seamG.addColorStop(0, `rgba(92, 225, 255, ${(0.18 + 0.14 * pulse).toFixed(3)})`);
+    seamG.addColorStop(0.55, 'rgba(116, 76, 255, 0.11)');
+    seamG.addColorStop(1, 'rgba(116, 76, 255, 0)');
+    c.fillStyle = seamG;
+    c.beginPath();
+    c.ellipse(0, DOCK_BOTTOM_Y, 140, 26, 0, Math.PI, 0, false);
+    c.fill();
+  }
+
+  // Cached static dock plinth + pedestal + swivel neck + bearing collar
+  if (renderCache && typeof renderCache.launcherDockCanvas === 'function') {
+    const dock = renderCache.launcherDockCanvas(pxScale, drawStaticDockGeometry);
+    c.drawImage(dock.canvas, dock.x0, dock.y0, dock.w, dock.h);
+  } else {
+    drawStaticDockGeometry(c);
+  }
+
+  // Faint magnetic conduit glow lines feeding innermost queued balls to center
+  c.strokeStyle = `rgba(92, 225, 255, ${(0.28 + 0.35 * pulse).toFixed(3)})`;
+  c.lineWidth = 2;
+  c.beginPath();
+  c.moveTo(-48, 56);
+  c.lineTo(-18, 44);
+  c.moveTo(48, 56);
+  c.lineTo(18, 44);
   c.stroke();
 
   // Vertical power-flow slot on pedestal
@@ -323,42 +372,6 @@ export function drawSingularityLauncher(c, state = {}) {
     c.textBaseline = 'middle';
     c.fillText(txt, 0, 57.5);
     c.textBaseline = 'alphabetic';
-  }
-
-  // Machined swivel neck rising from dock pedestal (y = 38) to hub (y = 0)
-  const neckG = c.createLinearGradient(-15, 0, 15, 0);
-  neckG.addColorStop(0, '#181a30');
-  neckG.addColorStop(0.5, '#525882');
-  neckG.addColorStop(1, '#181a30');
-  rr(c, -13, 14, 26, 26, 5);
-  c.fillStyle = neckG;
-  c.fill();
-  c.strokeStyle = 'rgba(200, 218, 255, 0.45)';
-  c.lineWidth = 1.4;
-  c.stroke();
-
-  // Fixed circular turret bearing collar centered at (0, 0)
-  c.beginPath();
-  c.arc(0, 0, 25, 0, Math.PI * 2);
-  const collarG = c.createRadialGradient(-6, -6, 4, 0, 0, 26);
-  collarG.addColorStop(0, '#4e557d');
-  collarG.addColorStop(0.7, '#222642');
-  collarG.addColorStop(1, '#111226');
-  c.fillStyle = collarG;
-  c.fill();
-  c.strokeStyle = 'rgba(218, 232, 255, 0.55)';
-  c.lineWidth = 1.6;
-  c.stroke();
-
-  // Bearing notches (8 machined ticks)
-  c.strokeStyle = 'rgba(232, 188, 92, 0.6)';
-  c.lineWidth = 2;
-  for (let i = 0; i < 8; i++) {
-    const a = (i * Math.PI) / 4;
-    c.beginPath();
-    c.moveTo(Math.cos(a) * 20, Math.sin(a) * 20);
-    c.lineTo(Math.cos(a) * 24, Math.sin(a) * 24);
-    c.stroke();
   }
 
   // Inner violet power ring reacting to aim & launch
@@ -469,21 +482,22 @@ export function drawSingularityLauncher(c, state = {}) {
     const amp = 6 + charge * 4 + pulse * 9;
 
     c.save();
-    c.globalAlpha = arcAlpha;
     c.lineCap = 'round';
     c.lineJoin = 'round';
+    tracePlasmaArc(c, -tipSpread, tipY, tipSpread, tipY, amp, seed);
     if (!lowQuality) {
-      c.shadowColor = arcColor;
-      c.shadowBlur = 10 + pulse * 8;
+      c.globalAlpha = arcAlpha * 0.28;
       c.strokeStyle = arcColor;
-      c.lineWidth = 3.6 + pulse * 2;
-      tracePlasmaArc(c, -tipSpread, tipY, tipSpread, tipY, amp, seed);
+      c.lineWidth = 8 + pulse * 3;
+      c.stroke();
+      c.globalAlpha = arcAlpha * 0.85;
+      c.strokeStyle = arcColor;
+      c.lineWidth = 3.6 + pulse * 1.6;
       c.stroke();
     }
-    c.shadowBlur = 0;
+    c.globalAlpha = arcAlpha;
     c.strokeStyle = '#ecfdff';
     c.lineWidth = 1.6 + pulse * 0.9;
-    tracePlasmaArc(c, -tipSpread, tipY, tipSpread, tipY, amp, seed);
     c.stroke();
 
     // Secondary dramatic twin arc on launch pulse or active aim turn

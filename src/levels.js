@@ -218,7 +218,7 @@ export const LEVELS = [
     '. 1 1 1 1 1 1 1 .',
   ]),
   // ---- Gallery levels: showcase the full catalogue -------------------------
-  L(31, 'Portal Gallery', 'Ten ways through', 'Every portal type, live.', 52, [
+  L(31, 'Portal Gallery', 'Ten ways through', 'Every portal type, live.', 34, [
     '. 1 1 1 1 1 1 1 .',
     '. 42 43 44 . 46 47 48 .',
     '. 48 47 46 . 44 43 42 .',
@@ -226,7 +226,7 @@ export const LEVELS = [
     '. 51 22 1 1 1 22 51 .',
     '. 21 . 27 . 28 . 1 .',
   ]),
-  L(32, 'Gate Gallery', 'Pass through, multiply', 'Every gate type, live.', 30, [
+  L(32, 'Gate Gallery', 'Pass through, multiply', 'Every gate type, live.', 18, [
     '. 1 4 1 4 1 4 1 .',
     '. 52 53 54 55 56 57 58 .',
     '. . . 59 . 60 . . .',
@@ -370,7 +370,7 @@ export const LEVELS = [
     '1 . 4 4 4 17 . . 1',
     '1 1 . 1 1 1 1 1 1',
   ]),
-  L(56, 'Staircase II II', 'Angles are everything', 'Diagonal shots can ricochet along the steps. Start steep, let walls help.', 38, [
+  L(56, 'Grand Staircase', 'Angles are everything', 'Diagonal shots can ricochet along the steps. Start steep, let walls help.', 38, [
     '. . . . . . . 4 .',
     '. . . . . . 7 . .',
     '. . . . 1 4 . . .',
@@ -401,7 +401,7 @@ export const LEVELS = [
     '11 4 13 . 4 11 13 . .',
     '3 1 1 4 1 3 3 4 3',
   ]),
-  L(61, 'Clone Corridor Redux', 'Through the gate, twice as many', 'Aim through the gates so cloning twins fly up into the dense rows above.', 11, [
+  L(61, 'Clone Corridor Redux', 'Through the gate, twice as many', 'Aim through the gates so cloning twins fly up into the dense rows above.', 7, [
     '6 7 4 7 . 7 7 . 6',
     '. 6 4 6 4 . 6 4 4',
     '. . 51 . 51 . . . .',
@@ -596,7 +596,7 @@ export const LEVELS = [
     '8 . 92 92 . 8 4 8 .',
     '. . 1 4 4 1 1 1 1',
   ]),
-  L(94, 'Boss Room', 'Shields first, core second', 'Strip shields and feed splitters into the boss. Finish it before it regenerates or phases.', 34, [
+  L(94, 'Boss Room', 'Shields first, core second', 'Strip shields and feed splitters into the boss. Finish it before it regenerates or phases.', 22, [
     '. 8 7 . 94 . 8 8 .',
     '23 23 22 26 . 26 22 23 23',
     '91 91 4 4 4 . . . 91',
@@ -615,7 +615,7 @@ export const LEVELS = [
     '. . . . . 7 1 . .',
     '. 4 4 . 1 1 4 . 4',
   ]),
-  L(97, 'The Multiplier', 'Through the gate, twice as many', 'Aim through the gates so cloning twins fly up into the dense rows above.', 35, [
+  L(97, 'The Multiplier', 'Through the gate, twice as many', 'Aim through the gates so cloning twins fly up into the dense rows above.', 22, [
     '7 . 9 7 9 7 8 1 9',
     '4 4 . 6 6 6 6 4 6',
     '. . 51 . 58 . . . .',
@@ -690,7 +690,7 @@ export const LEVELS = [
     '. 4 . 1 . 1 . 4 .',
     '1 . 2 . 5 . 2 . .',
   ]),
-  L(107, 'Crescent Whip', 'Whip around the arc', 'The mirror-X portal flips your horizontal travel, so let the crescent wall steer the ricochet.', 14, [
+  L(107, 'Crescent Whip', 'Whip around the arc', 'The mirror-X portal flips your horizontal travel, so let the crescent wall steer the ricochet.', 17, [
     '1 4 1 4 91 4 1 4 1',
     '. 1 48 . 1 . 48 1 .',
     '2 . 1 . 39 . 1 . 2',
@@ -828,7 +828,7 @@ export const LEVELS = [
     '. 2 . 4 . 4 . 2 .',
     '. . 1 . 2 . 1 . .',
   ]),
-  L(124, 'Funnel Blizzard', 'Slip through the funnel', 'Sponge soaks two of every three hits, so plan sustained pressure through the narrow neck.', 19, [
+  L(124, 'Funnel Blizzard', 'Slip through the funnel', 'Sponge soaks two of every three hits, so plan sustained pressure through the narrow neck.', 22, [
     '. 1 2 4 84 4 2 1 .',
     '. 4 68 . 1 . 69 4 .',
     '. 1 45 2 . 2 45 1 .',
@@ -958,7 +958,7 @@ export const LEVELS = [
     '1 . 2 . 4 . 2 . 1',
     '. 1 . 2 . 2 . 1 .',
   ]),
-  L(140, 'Anvil of THE CORE', 'Final core on the anvil', 'THE CORE is shielded and pulsing; use the vault key and splitters to keep pressure on it.', 33, [
+  L(140, 'Anvil of THE CORE', 'Final core on the anvil', 'THE CORE is shielded and pulsing; use the vault key and splitters to keep pressure on it.', 38, [
     '2 1 4 . 100 . 4 1 2',
     '. 1 91 . 1 . 91 1 .',
     '4 . 22 . 1 . 22 . 4',
@@ -1014,7 +1014,7 @@ export const LEVELS = [
     '. 1 4 . 2 . 4 . .',
     '. . 1 4 . 4 1 . .',
   ]),
-  L(147, 'Tall Gable Colossus', 'Colossus on seven floors', 'Tall Gable rewards long ricochets; the chaos-spin portal can be tamed with a dense burst.', 20, [
+  L(147, 'Tall Gable Colossus', 'Colossus on seven floors', 'Tall Gable rewards long ricochets; the chaos-spin portal can be tamed with a dense burst.', 24, [
     '1 4 1 . 96 . 1 4 1',
     '. 1 5 . 1 . 5 1 .',
     '2 . 50 . 1 . 50 . 2',
@@ -1053,7 +1053,7 @@ export const levelById = id => LEVELS.find(l => l.id === id);
 
 // Endless mode: seeded procedural level drawing on the FULL 100-block catalogue.
 // Burst scales with total destructible HP so runs are challenging but fair.
-export function generateEndless(seed) {
+export function generateEndless(seed, depth = 1) {
   let s = seed >>> 0 || 1;
   const rnd = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
   const pick = arr => arr[Math.floor(rnd() * arr.length)];
@@ -1172,12 +1172,15 @@ export function generateEndless(seed) {
     const [mr, mc] = (preferred.length ? preferred : candidates)[0];
     rows[mr][mc] = '.';
   }
-  if (hpTotal < 20) return generateEndless(seed + 1);
+  if (hpTotal < 20) return generateEndless(seed + 1, depth);
   const candidates = SHAPES.filter(sh => sh.id !== 'rect' && shapeFitsLevel(sh, { rows }));
   const shape = candidates.length ? pick(candidates).id : 'gable-pinch';
+  const d = Math.max(1, Math.floor(Number(depth) || 1));
+  const mult = Math.max(0.24, 0.34 - (d - 1) * 0.01);
+  const burst = Math.max(12, Math.min(80, Math.ceil(hpTotal * mult) + 6));
   return {
     id: 9000 + (seed % 1000), name: `Endless #${seed}`, sub: 'Procedural — full catalogue',
-    hint: 'One burst. How deep can you go?', burst: Math.ceil(hpTotal * 0.9) + 10,
+    hint: 'One burst. How deep can you go?', burst,
     solutionAngle: 0, shape, rows,
   };
 }
