@@ -240,6 +240,102 @@ test('previewTrajectory predicts moving enemy intercept', () => {
   assert.ok(info.firstHit.interceptPoint);
 });
 
+test('Aegis Scarab shield blocks Piercer pass-through in sim and preview until broken', () => {
+  const lvl = makeTestLevel({
+    burst: 4,
+    enemies: [{ type: 'aegis_beetle', x: 360, y: 520, rx: 0, ry: 0 }],
+  });
+  const sim = createSimulation(lvl, { seed: 1, loadout: ['piercer'] });
+  const e = sim.enemies[0];
+  assert.ok(e.shield > 0);
+  // Preview must bounce off the shielded scarab (producing a vertex at the bounce point, not passing straight through)
+  const info = {};
+  const pts = previewTrajectory(sim.blocks, 0, 3, info, {
+    ballType: 'piercer',
+    arena: sim.arena,
+    enemies: sim.enemies,
+  });
+  assert.ok(info.firstHit?.isEnemy);
+  assert.ok(pts.length >= 3 && pts[1].y > e.y, `expected bounce point below scarab center, got ${JSON.stringify(pts)}`);
+
+  launch(sim, 0);
+  for (let i = 0; i < 60 && sim.balls.length === 0; i++) stepSimulation(sim, 1 / 60);
+  for (let i = 0; i < 40 && e.shield === e.maxShield; i++) stepSimulation(sim, 1 / 60);
+  assert.ok(e.shield < e.maxShield, 'piercer damaged the shield');
+  assert.equal(sim.balls[0]?.pierced.has(e.uid), false, 'piercer must NOT pass through active shield');
+
+  // Once shield is broken, piercer passes through cleanly
+  const sim2 = createSimulation(lvl, { seed: 1, loadout: ['piercer'] });
+  const e2 = sim2.enemies[0];
+  e2.shield = 0;
+  launch(sim2, 0);
+  for (let i = 0; i < 60 && !sim2.balls[0]?.pierced.has(e2.uid); i++) stepSimulation(sim2, 1 / 60);
+  assert.equal(sim2.balls[0]?.pierced.has(e2.uid), true, 'piercer passes through unshielded scarab');
+});
+
+test('Rift Wraith dodges explosions and pauses burn DoT while phased off, blinks on Piercer hit', () => {
+  const lvl = makeTestLevel({
+    burst: 4,
+    enemies: [{ type: 'phaser', x: 360, y: 520, minX: 120, maxX: 600, speed: 0, pulsePhase: 0 }],
+  });
+  const sim = createSimulation(lvl, { seed: 1 });
+  const e = sim.enemies[0];
+  // Off-phase (ghost): explosions deal 0 damage
+  sim.time = 3.2;
+  assert.equal(isEnemyPhasedOff(e, sim.time), true);
+  assert.equal(damageEnemy(sim, e, 4, { kind: 'explosion' }), 0);
+  assert.equal(e.hp, 5);
+  // Off-phase burn DoT pauses (does not tick HP)
+  sim.phase = 'firing';
+  sim.pending = 1;
+  sim.spawnTimer = 99;
+  e.burnT = 2;
+  e.burnDps = 2;
+  for (let i = 0; i < 15; i++) stepSimulation(sim, 1 / 60);
+  assert.equal(e.hp, 5, 'burn DoT paused while ghosted');
+
+  // Solid phase: Piercer pass-through triggers blinkOnHit
+  const simP = createSimulation(
+    makeTestLevel({
+      burst: 2,
+      enemies: [{ type: 'phaser', x: 360, y: 520, minX: 120, maxX: 600, speed: 0, pulsePhase: 0, hp: 6 }],
+    }),
+    { seed: 1, loadout: ['piercer'] },
+  );
+  const ep = simP.enemies[0];
+  launch(simP, 0);
+  for (let i = 0; i < 60 && !simP.events.some((ev) => ev.kind === 'enemyBlink'); i++) stepSimulation(simP, 1 / 60);
+  assert.ok(simP.events.some((ev) => ev.kind === 'enemyBlink'), 'piercer hit triggered Rift Wraith blink');
+  assert.ok(ep.alive && ep.x !== 360, 'Rift Wraith blinked sideways');
+});
+
+test('Ember direct hit on moving enemy uses reduced thermal shedding duration and DPS, shields resist ignition', () => {
+  const lvl = makeTestLevel({
+    burst: 2,
+    enemies: [{ type: 'drifter', x: 360, y: 520, minX: 360, maxX: 360, speed: 0, hp: 10 }],
+  });
+  const sim = createSimulation(lvl, { seed: 1, loadout: ['ember'] });
+  const e = sim.enemies[0];
+  launch(sim, 0);
+  for (let i = 0; i < 60 && e.burnT === 0; i++) stepSimulation(sim, 1 / 60);
+  assert.ok(e.burnT > 0 && e.burnT <= 1.5, `expected enemy burnT <= 1.5s, got ${e.burnT}`);
+  assert.ok(e.burnDps <= 1.05, `expected enemy burnDps <= 1.05, got ${e.burnDps}`);
+
+  // Shielded Aegis Scarab resists Ember ignition while shield > 0
+  const simS = createSimulation(
+    makeTestLevel({
+      burst: 2,
+      enemies: [{ type: 'aegis_beetle', x: 360, y: 520, rx: 0, ry: 0 }],
+    }),
+    { seed: 1, loadout: ['ember'] },
+  );
+  const scarab = simS.enemies[0];
+  launch(simS, 0);
+  for (let i = 0; i < 60 && scarab.shield === scarab.maxShield; i++) stepSimulation(simS, 1 / 60);
+  assert.ok(scarab.shield > 0, 'shield still active');
+  assert.equal(scarab.burnT, 0, 'shielded scarab must resist Ember ignition');
+});
+
 test('determinism: identical enemy simulation yields byte-identical outcome', () => {
   const lvl = makeTestLevel({
     shape: 'chevron-vault',

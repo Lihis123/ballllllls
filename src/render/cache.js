@@ -21,6 +21,9 @@ export class RenderCache {
     this.dots = new Map();
     this.targetGlows = new Map();
     this.launcherDocks = new Map();
+    this.launcherParts = new Map();
+    this.floaters = new Map();
+    this.enemySprites = new Map();
     this._probeCtx = null;
   }
 
@@ -34,6 +37,7 @@ export class RenderCache {
     this.badges.clear();
     this.shields.clear();
     this.balls.clear();
+    this.floaters.clear();
   }
 
   clearAll() {
@@ -48,6 +52,9 @@ export class RenderCache {
     this.dots.clear();
     this.targetGlows.clear();
     this.launcherDocks.clear();
+    this.launcherParts.clear();
+    this.floaters.clear();
+    this.enemySprites.clear();
   }
 
   tileCanvas(skin, def, wPx, hPx) {
@@ -283,11 +290,15 @@ export class RenderCache {
   // Static bottom anchor dock plinth for the Singularity Sling launcher.
   // Bounds cover local x in [-136, 136], y in [-30, 72] (width 272, height 102).
   launcherDockCanvas(pxScale, bakeFn) {
+    return this.launcherPartCanvas('dock', -136, -30, 272, 102, pxScale, bakeFn);
+  }
+
+  launcherPartCanvas(key, x0, y0, w, h, pxScale, bakeFn) {
     const bucket = Math.max(5, Math.min(30, Math.round((Number(pxScale) || 1) * 10)));
     const scale = bucket / 10;
-    let entry = this.launcherDocks.get(bucket);
+    const cacheKey = `${key}:${bucket}`;
+    let entry = this.launcherParts.get(cacheKey);
     if (entry) return entry;
-    const x0 = -136, y0 = -30, w = 272, h = 102;
     const cvs = makeCanvas(w * scale, h * scale);
     const c = cvs.getContext('2d');
     c.save();
@@ -296,8 +307,52 @@ export class RenderCache {
     bakeFn(c);
     c.restore();
     entry = { canvas: cvs, x0, y0, w, h };
-    if (this.launcherDocks.size > 8) this.launcherDocks.clear();
-    this.launcherDocks.set(bucket, entry);
+    if (this.launcherParts.size > 24) this.launcherParts.clear();
+    this.launcherParts.set(cacheKey, entry);
     return entry;
+  }
+
+  floaterSprite(text, color, sizePx, pxScale = 1) {
+    const scale = Math.max(0.5, Math.min(3, Math.round((Number(pxScale) || 1) * 10) / 10));
+    const sz = Math.max(10, Math.round(Number(sizePx) || 20));
+    const key = `${text}|${color}|${sz}|${scale}`;
+    let entry = this.floaters.get(key);
+    if (entry) return entry;
+    const probe = this._probe();
+    probe.font = `900 ${sz}px system-ui`;
+    const pad = 6;
+    const tw = Math.ceil(probe.measureText(text).width) + pad * 2;
+    const th = Math.ceil(sz * 1.35) + pad * 2;
+    const cvs = makeCanvas(tw * scale, th * scale);
+    const c = cvs.getContext('2d');
+    c.save();
+    c.scale(scale, scale);
+    c.font = `900 ${sz}px system-ui`;
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.lineJoin = 'round';
+    c.strokeStyle = 'rgba(10,4,24,0.8)';
+    c.lineWidth = 5;
+    c.strokeText(text, tw / 2, th / 2);
+    c.fillStyle = color;
+    c.fillText(text, tw / 2, th / 2);
+    c.restore();
+    entry = { canvas: cvs, w: tw, h: th, scale };
+    if (this.floaters.size > 96) this.floaters.clear();
+    this.floaters.set(key, entry);
+    return entry;
+  }
+
+  enemySprite(spriteKey, img, sizePx) {
+    const bucket = Math.max(24, Math.min(256, Math.round((Number(sizePx) || 64) / 8) * 8));
+    const cacheKey = `${spriteKey}:${bucket}`;
+    let cvs = this.enemySprites.get(cacheKey);
+    if (cvs) return cvs;
+    cvs = makeCanvas(bucket, bucket);
+    const c = cvs.getContext('2d');
+    c.drawImage(img, 0, 0, bucket, bucket);
+    if (this.enemySprites.size > 48) this.enemySprites.clear();
+    this.enemySprites.set(cacheKey, cvs);
+    return cvs;
   }
 }

@@ -6,9 +6,11 @@
 import { BALL_MAP } from '../balls.js';
 import { rr } from './icons.js';
 
-export const DOCK_BOTTOM_Y = 68;
+const DOCK_BOTTOM_Y = 68;
 const DOCK_LANES_X = [56, 76, 96, 116];
 const DOCK_LANE_STEP = 20;
+const _queueBadgeW = new Map();
+export { DOCK_BOTTOM_Y };
 
 const ballDisplayRadius = (typeId) => {
   switch (typeId) {
@@ -92,12 +94,7 @@ function tracePlasmaArc(c, x1, y1, x2, y2, amp, seed) {
   c.lineTo(x2, y2);
 }
 
-function drawPincerArm(c, side, flex, glowColor, lowQuality) {
-  c.save();
-  // Pivot at shoulder socket (±20, +6); positive flex flares tip outward.
-  c.translate(side * 20, 6);
-  c.rotate(side * flex);
-
+function drawStaticPincerArm(c, side) {
   // Main curved metallic claw silhouette
   c.beginPath();
   c.moveTo(side * -3, 10);
@@ -152,6 +149,43 @@ function drawPincerArm(c, side, flex, glowColor, lowQuality) {
   c.strokeStyle = 'rgba(130, 230, 255, 0.8)';
   c.lineWidth = 1.2;
   c.stroke();
+}
+
+function drawStaticYoke(c) {
+  c.beginPath();
+  c.moveTo(-22, 6);
+  c.quadraticCurveTo(-18, 20, 0, 20);
+  c.quadraticCurveTo(18, 20, 22, 6);
+  c.lineTo(14, -1);
+  c.quadraticCurveTo(0, 8, -14, -1);
+  c.closePath();
+  const yokeG = c.createLinearGradient(0, -2, 0, 20);
+  yokeG.addColorStop(0, '#444a72');
+  yokeG.addColorStop(1, '#1a1d35');
+  c.fillStyle = yokeG;
+  c.fill();
+  c.strokeStyle = 'rgba(180, 198, 255, 0.5)';
+  c.lineWidth = 1.4;
+  c.stroke();
+}
+
+function drawPincerArm(c, side, flex, glowColor, lowQuality, renderCache, pxScale) {
+  c.save();
+  // Pivot at shoulder socket (±20, +6); positive flex flares tip outward.
+  c.translate(side * 20, 6);
+  c.rotate(side * flex);
+
+  if (renderCache && typeof renderCache.launcherPartCanvas === 'function') {
+    const x0 = side < 0 ? -24 : -10;
+    const part = renderCache.launcherPartCanvas(
+      side < 0 ? 'arm-l' : 'arm-r',
+      x0, -54, 34, 68, pxScale,
+      (gc) => drawStaticPincerArm(gc, side),
+    );
+    c.drawImage(part.canvas, part.x0, part.y0, part.w, part.h);
+  } else {
+    drawStaticPincerArm(c, side);
+  }
 
   // Emitter clamp tip at inward face near (side * -1, -48)
   if (!lowQuality) {
@@ -302,14 +336,22 @@ export function drawSingularityLauncher(c, state = {}) {
   // ================= 1. FIXED BOTTOM ANCHOR DOCK =================
   // Soft seam under-glow along the bottom edge (y = +68)
   if (!lowQuality) {
-    const seamG = c.createRadialGradient(0, DOCK_BOTTOM_Y, 12, 0, DOCK_BOTTOM_Y, 140);
-    seamG.addColorStop(0, `rgba(92, 225, 255, ${(0.18 + 0.14 * pulse).toFixed(3)})`);
-    seamG.addColorStop(0.55, 'rgba(116, 76, 255, 0.11)');
-    seamG.addColorStop(1, 'rgba(116, 76, 255, 0)');
-    c.fillStyle = seamG;
-    c.beginPath();
-    c.ellipse(0, DOCK_BOTTOM_Y, 140, 26, 0, Math.PI, 0, false);
-    c.fill();
+    if (renderCache && typeof renderCache.dotSprite === 'function') {
+      const spr = renderCache.dotSprite('#5ce1ff');
+      c.save();
+      c.globalAlpha = 0.22 + 0.16 * pulse;
+      c.drawImage(spr, -140, DOCK_BOTTOM_Y - 26, 280, 52);
+      c.restore();
+    } else {
+      const seamG = c.createRadialGradient(0, DOCK_BOTTOM_Y, 12, 0, DOCK_BOTTOM_Y, 140);
+      seamG.addColorStop(0, `rgba(92, 225, 255, ${(0.18 + 0.14 * pulse).toFixed(3)})`);
+      seamG.addColorStop(0.55, 'rgba(116, 76, 255, 0.11)');
+      seamG.addColorStop(1, 'rgba(116, 76, 255, 0)');
+      c.fillStyle = seamG;
+      c.beginPath();
+      c.ellipse(0, DOCK_BOTTOM_Y, 140, 26, 0, Math.PI, 0, false);
+      c.fill();
+    }
   }
 
   // Cached static dock plinth + pedestal + swivel neck + bearing collar
@@ -360,7 +402,12 @@ export function drawSingularityLauncher(c, state = {}) {
   if (totalQ > 9) {
     const txt = `+${totalQ - 9}`;
     c.font = '800 10px system-ui, sans-serif';
-    const tw = Math.ceil(c.measureText(txt).width + 10);
+    let tw = _queueBadgeW.get(txt);
+    if (tw === undefined) {
+      tw = Math.ceil(c.measureText(txt).width + 10);
+      if (_queueBadgeW.size > 64) _queueBadgeW.clear();
+      _queueBadgeW.set(txt, tw);
+    }
     rr(c, -tw / 2, 43, tw, 15, 7.5);
     c.fillStyle = 'rgba(8, 5, 24, 0.9)';
     c.fill();
@@ -388,26 +435,17 @@ export function drawSingularityLauncher(c, state = {}) {
   c.translate(0, recoilPx * 0.55);
 
   // Rear swivel yoke connecting shoulders (stays strictly within y <= +20)
-  c.beginPath();
-  c.moveTo(-22, 6);
-  c.quadraticCurveTo(-18, 20, 0, 20);
-  c.quadraticCurveTo(18, 20, 22, 6);
-  c.lineTo(14, -1);
-  c.quadraticCurveTo(0, 8, -14, -1);
-  c.closePath();
-  const yokeG = c.createLinearGradient(0, -2, 0, 20);
-  yokeG.addColorStop(0, '#444a72');
-  yokeG.addColorStop(1, '#1a1d35');
-  c.fillStyle = yokeG;
-  c.fill();
-  c.strokeStyle = 'rgba(180, 198, 255, 0.5)';
-  c.lineWidth = 1.4;
-  c.stroke();
+  if (renderCache && typeof renderCache.launcherPartCanvas === 'function') {
+    const yoke = renderCache.launcherPartCanvas('yoke', -26, -6, 52, 30, pxScale, drawStaticYoke);
+    c.drawImage(yoke.canvas, yoke.x0, yoke.y0, yoke.w, yoke.h);
+  } else {
+    drawStaticYoke(c);
+  }
 
   // Twin articulated pincer arms (subtle breath + aim tension + recoil flare)
   const flex = (hasBall ? Math.sin(t * 2.4) * 0.018 : 0) - 0.04 * charge + 0.11 * pulse;
-  drawPincerArm(c, -1, flex, arcColor, lowQuality);
-  drawPincerArm(c, 1, flex, arcColor, lowQuality);
+  drawPincerArm(c, -1, flex, arcColor, lowQuality, renderCache, pxScale);
+  drawPincerArm(c, 1, flex, arcColor, lowQuality, renderCache, pxScale);
 
   // ---- Swirling Miniature Black Hole Core (centered at 0, -6) ----
   const coreY = -6;
@@ -416,14 +454,22 @@ export function drawSingularityLauncher(c, state = {}) {
 
   // Outer gravitational aura tinted by the chambered ball
   if (!lowQuality) {
-    const auraG = c.createRadialGradient(0, coreY, 4, 0, coreY, 34);
-    auraG.addColorStop(0, `${energyColor}66`);
-    auraG.addColorStop(0.45, `rgba(128, 72, 255, ${(0.28 * activePower).toFixed(3)})`);
-    auraG.addColorStop(1, 'rgba(128, 72, 255, 0)');
-    c.fillStyle = auraG;
-    c.beginPath();
-    c.arc(0, coreY, 34, 0, Math.PI * 2);
-    c.fill();
+    if (renderCache && typeof renderCache.dotSprite === 'function') {
+      const auraSpr = renderCache.dotSprite(energyColor);
+      c.save();
+      c.globalAlpha = Math.min(0.65, 0.36 * activePower);
+      c.drawImage(auraSpr, -34, coreY - 34, 68, 68);
+      c.restore();
+    } else {
+      const auraG = c.createRadialGradient(0, coreY, 4, 0, coreY, 34);
+      auraG.addColorStop(0, `${energyColor}66`);
+      auraG.addColorStop(0.45, `rgba(128, 72, 255, ${(0.28 * activePower).toFixed(3)})`);
+      auraG.addColorStop(1, 'rgba(128, 72, 255, 0)');
+      c.fillStyle = auraG;
+      c.beginPath();
+      c.arc(0, coreY, 34, 0, Math.PI * 2);
+      c.fill();
+    }
   }
 
   // Counter-rotating tilted accretion ellipses

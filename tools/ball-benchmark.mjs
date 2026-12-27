@@ -9,6 +9,7 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 import { fileURLToPath } from 'node:url';
 
 import { LEVELS, generateEndless } from '../src/levels.js';
+import { INVASION_LEVELS } from '../src/invasionLevels.js';
 import { BLOCK_MAP } from '../src/blocks.js';
 import { BALL_TYPES, PRESETS, mixBallTypes, presetAllocation } from '../src/balls.js';
 import {
@@ -415,7 +416,7 @@ function printSummary(title, summary, baseSummary = null, bis = null) {
 async function main() {
   const opts = parseArgs();
   const t0 = Date.now();
-  const suites = opts.suite === 'all' ? ['micro', 'tier1', 'combos', 'modes'] : [opts.suite];
+  const suites = opts.suite === 'all' ? ['micro', 'tier1', 'combos', 'modes', 'invasion'] : [opts.suite];
 
   const soloLoadouts = BALL_TYPES.map(t => ({ id: t.id, types: [t.id] }));
   const report = { meta: { suite: opts.suite, workers: opts.workers, timestamp: new Date().toISOString() } };
@@ -596,6 +597,33 @@ async function main() {
       const mr = rows.filter(r => r.mode === m);
       report.modes[m] = summarizeByLoadout(mr);
       printSummary(`MODE: ${m.toUpperCase()}`, report.modes[m], base?.modes?.[m]);
+    }
+  }
+
+  // --- INVASION (15 stratified levels: 3 per chapter x 25 angles) ---
+  if (suites.includes('invasion')) {
+    const sampleIds = [201, 205, 210, 211, 215, 220, 221, 225, 230, 231, 235, 240, 241, 245, 250];
+    const invLvls = sampleIds.map(id => INVASION_LEVELS.find(l => l.id === id)).filter(Boolean);
+    const angles = stepAngles(-48, 48, 4); // 25 angles
+    const tasks = [];
+    for (const l of invLvls) {
+      for (const lo of soloLoadouts) {
+        tasks.push({ key: `inv:${l.id}:${lo.id}`, boardId: `INV_${l.id}`, tags: [`ch${l.chapter}`], level: l, loadoutSpec: lo, angles, mode: 'invasion', maxTime: 30 });
+      }
+      tasks.push({ key: `inv:${l.id}:preset:balanced`, boardId: `INV_${l.id}`, tags: [`ch${l.chapter}`], level: l, loadoutSpec: { id: 'preset:balanced', preset: 'balanced' }, angles, mode: 'invasion', maxTime: 30 });
+    }
+    const rows = await runParallel(tasks, opts.workers);
+    const bis = bestInSlotShare(rows.filter(r => !r.loadoutId.startsWith('preset:')));
+    report.invasion = { summary: summarizeByLoadout(rows), bis, byChapter: {} };
+    printSummary('INVASION (15 stratified levels x 25 angles)', report.invasion.summary, base?.invasion?.summary, bis);
+    console.log('\n--- Invasion Chapter Breakdown (solo win%) ---');
+    for (let ch = 1; ch <= 5; ch++) {
+      const cr = rows.filter(r => r.tags.includes(`ch${ch}`) && !r.loadoutId.startsWith('preset:'));
+      if (!cr.length) continue;
+      const sum = summarizeByLoadout(cr);
+      report.invasion.byChapter[`ch${ch}`] = sum;
+      const line = BALL_TYPES.map(t => `${t.id.slice(0, 3)}:${(sum[t.id]?.winPct ?? 0).toFixed(0)}%`).join(' ');
+      console.log(`  Ch${ch}: ${line}`);
     }
   }
 

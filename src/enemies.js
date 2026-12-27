@@ -38,7 +38,7 @@ export const ENEMY_TYPES = [
     motion: 'figure8',
     defaults: { rx: 90, ry: 34, omega: 0.85 },
     fx: { shieldRegen: { delay: 2.5, every: 3.5, amount: 1 } },
-    desc: 'Weaves in a figure-8 with regenerating shields and armor. Heavy balls shred it.',
+    desc: 'Weaves in a figure-8 with regenerating shields that deflect Piercers. Heavy balls shred it.',
   },
   {
     id: 'phaser',
@@ -55,7 +55,7 @@ export const ENEMY_TYPES = [
     motion: 'wave',
     defaults: { speed: 105, ampY: 22, freq: 2.4 },
     fx: { phasing: { onSec: 2.8, offSec: 1.2 }, blinkOnHit: { dist: 38 } },
-    desc: 'Cycles between solid and ghost phases, blinking sideways whenever struck.',
+    desc: 'Cycles between solid and ghost phases (dodging blasts), blinking sideways when struck.',
   },
   {
     id: 'splitter_slime',

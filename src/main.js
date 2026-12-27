@@ -85,7 +85,7 @@ const particlePool = new ParticlePool();
 const ballTrails = new Map(); // ball.id -> Float32Array(8) ring of last 4 (x,y) for V2 ribbons
 let bgDirty = true, lastBgKey = '', pauseFrameRendered = false, settingsReturnTo = 'menu';
 let previewCache = { key: '', pts: [], info: {} };
-let fpsHudLastMs = 0, fpsEmaMs = 16.6, lastRenderDurMs = 0;
+let fpsHudLastMs = 0, fpsEmaMs = 16.6, lastRenderDurMs = 0, lastSimDurMs = 0;
 
 function activeSkin() { return settings.graphicsSet === 'v2' ? v2Skin : classicSkin; }
 function effectiveParticleScale() {
@@ -282,6 +282,8 @@ let launcherPulse = 0, launcherDockSlide = 0, launcherAimCharge = 0, launcherLas
 let introDone = false;
 const _aliveBallIds = new Set();
 const _visibleTargets = [];
+const _ribbonBuckets = new Map();
+const _explosiveRings = [];
 function compactLifeInPlace(arr, dt, onStep) {
   let w = 0;
   for (let i = 0; i < arr.length; i++) {
@@ -353,7 +355,7 @@ function processEvents(evs) {
       case 'addBalls': floatFx(e.x, e.y - 20, `+${e.n} BALLS`, '#8affc1', 22); AudioSys.splitSnd(); break;
       case 'bonusScore': floatFx(e.x, e.y - 20, `+${e.n}`, '#ffd23f', 24); break;
       case 'zap':
-        zapLines.push({ x1: e.x, y1: e.y, x2: e.x2, y2: e.y2, life: 0.18 });
+        zapLines.push({ x1: e.x, y1: e.y, x2: e.x2, y2: e.y2, life: 0.18, seed: Math.random() * 1000 });
         if (zapLines.length > 20) zapLines.splice(0, zapLines.length - 20);
         AudioSys.tone(1200, 0.08, 'sawtooth', 0.1, 300);
         break;
@@ -396,7 +398,7 @@ function processEvents(evs) {
         AudioSys.enemyPhaseSnd();
         break;
       case 'enemyBlink':
-        zapLines.push({ x1: e.x, y1: e.y, x2: e.x2, y2: e.y2, life: 0.22 });
+        zapLines.push({ x1: e.x, y1: e.y, x2: e.x2, y2: e.y2, life: 0.22, seed: Math.random() * 1000 });
         if (zapLines.length > 20) zapLines.splice(0, zapLines.length - 20);
         burstFx(e.x, e.y, '#c77dff', 8, 180, 0.35, 3);
         burstFx(e.x2, e.y2, '#c77dff', 8, 180, 0.35, 3);
@@ -2223,16 +2225,41 @@ function render(nowMs) {
         maxDist: PREVIEW_MAX_DIST,
         enemies: sim.enemies,
       });
-      previewCache = { key: pKey, pts, info };
+      const dists = [0];
+      const segLens = [0];
+      const segUx = [0];
+      const segUy = [0];
+      for (let i = 1; i < pts.length; i++) {
+        if (pts[i].jump) {
+          dists.push(dists[i - 1]);
+          segLens.push(0); segUx.push(0); segUy.push(0);
+        } else {
+          const dx = pts[i].x - pts[i - 1].x;
+          const dy = pts[i].y - pts[i - 1].y;
+          const segLen = Math.hypot(dx, dy);
+          dists.push(dists[i - 1] + segLen);
+          segLens.push(segLen);
+          segUx.push(segLen > 1e-6 ? dx / segLen : 0);
+          segUy.push(segLen > 1e-6 ? dy / segLen : 0);
+        }
+      }
+      let tooltipLabel = '';
+      let tooltipW = 0;
+      if (info.firstHit) {
+        const fh = info.firstHit;
+        const isEnemyHit = Boolean(fh.isEnemy);
+        const firstHitIsTarget = !isEnemyHit && isTargetBlock(sim.targetGids, fh);
+        tooltipLabel = isEnemyHit
+          ? `INTERCEPT · ${fh.name} · HP ${Math.max(0, Math.ceil(fh.hp))}${fh.shield ? ` +S${fh.shield}` : ''}`
+          : `${firstHitIsTarget ? 'TARGET · ' : ''}${fh.def.name}${fh.def.utility ? '' : ` · HP ${Math.max(0, Math.ceil(fh.hp))}${fh.shield ? ` +S${fh.shield}` : ''}`}`;
+        ctx.font = '800 15px system-ui';
+        tooltipW = ctx.measureText(tooltipLabel).width + 20;
+      }
+      previewCache = { key: pKey, pts, info, dists, segLens, segUx, segUy, tooltipLabel, tooltipW };
     }
-    const { pts, info } = previewCache;
+    const { pts, info, dists, segLens, segUx, segUy, tooltipLabel, tooltipW } = previewCache;
     if (pts.length > 1) {
       ctx.save();
-      const dists = [0];
-      for (let i = 1; i < pts.length; i++) {
-        const segLen = pts[i].jump ? 0 : Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
-        dists.push(dists[i - 1] + segLen);
-      }
       // Double-stroke glow (replaces expensive shadowBlur: 8)
       ctx.setLineDash([12, 10]);
       ctx.lineCap = 'round';
@@ -2266,11 +2293,11 @@ function render(nowMs) {
       let nextChev = 40;
       for (let i = 1; i < pts.length; i++) {
         if (pts[i].jump) continue;
-        const ax = pts[i - 1].x, ay = pts[i - 1].y, bx = pts[i].x, by = pts[i].y;
-        const segLen = Math.hypot(bx - ax, by - ay);
+        const segLen = segLens[i];
         if (segLen < 1) continue;
+        const ax = pts[i - 1].x, ay = pts[i - 1].y;
         const acc = dists[i - 1];
-        const ux = (bx - ax) / segLen, uy = (by - ay) / segLen;
+        const ux = segUx[i], uy = segUy[i];
         while (nextChev <= acc + segLen) {
           const a = alphaAt(nextChev);
           if (a >= 0.05) {
@@ -2292,7 +2319,7 @@ function render(nowMs) {
 
       if (info.firstHit && info.firstHitPoint && (info.firstHitDist == null || info.firstHitDist <= PREVIEW_MAX_DIST)) {
         const retAlpha = info.firstHitDist != null ? clamp(alphaAt(info.firstHitDist) * 1.3, 0.25, 1) : 1;
-        pendingFirstHit = { fp: info.firstHitPoint, fh: info.firstHit, retAlpha };
+        pendingFirstHit = { fp: info.firstHitPoint, fh: info.firstHit, retAlpha, label: tooltipLabel, tw: tooltipW };
       }
       ctx.restore();
     }
@@ -2364,13 +2391,13 @@ function render(nowMs) {
 
   // Moving enemies (patrol tracks under enemies, sprites & badges above blocks)
   if (sim.enemies && sim.enemies.length > 0) {
-    drawEnemyPaths(ctx, sim.enemies, t, { aiming: sim.phase === 'aim', reducedMotion });
+    drawEnemyPaths(ctx, sim.enemies, t, { aiming: sim.phase === 'aim', reducedMotion, lowQuality });
     drawEnemies(ctx, sim.enemies, t, sim.time, renderCache, pxScale, { reducedMotion, lowQuality });
   }
 
   // First-hit reticle & tooltip chip drawn ABOVE blocks & enemies so it is never occluded
   if (pendingFirstHit) {
-    const { fp, fh, retAlpha } = pendingFirstHit;
+    const { fp, fh, retAlpha, label, tw } = pendingFirstHit;
     const isEnemyHit = Boolean(fh?.isEnemy);
     const firstHitIsTarget = !isEnemyHit && isTargetBlock(sim.targetGids, fh);
     ctx.save();
@@ -2390,11 +2417,7 @@ function render(nowMs) {
     ctx.beginPath(); ctx.arc(fp.x, fp.y, pr, 0, Math.PI * 2); ctx.stroke();
     ctx.strokeStyle = isEnemyHit ? '#ffd23f' : (firstHitIsTarget ? '#ff5478' : '#ffd23f');
     ctx.beginPath(); ctx.arc(fp.x, fp.y, pr + 7, t * 2, t * 2 + 1.9); ctx.stroke();
-    const label = isEnemyHit
-      ? `INTERCEPT · ${fh.name} · HP ${Math.max(0, Math.ceil(fh.hp))}${fh.shield ? ` +S${fh.shield}` : ''}`
-      : `${firstHitIsTarget ? 'TARGET · ' : ''}${fh.def.name}${fh.def.utility ? '' : ` · HP ${Math.max(0, Math.ceil(fh.hp))}${fh.shield ? ` +S${fh.shield}` : ''}`}`;
     ctx.font = '800 15px system-ui';
-    const tw = ctx.measureText(label).width + 20;
     const chipX = clamp(fp.x - tw / 2, 8, FIELD_W - tw - 8);
     const chipY = clamp(fp.y - 52, 6, FIELD_H - 40);
     rr(ctx, chipX, chipY, tw, 30, 10);
@@ -2406,12 +2429,16 @@ function render(nowMs) {
     ctx.restore();
   }
 
-  // zap lines (2-pass stroke, zero shadowBlur)
-  for (const z of zapLines) {
+  // zap lines (2-pass stroke, zero shadowBlur, deterministic jitter)
+  const zapFrame = Math.floor(t * 24);
+  for (let zi = 0; zi < zapLines.length; zi++) {
+    const z = zapLines[zi];
     ctx.save();
     ctx.globalAlpha = clamp(z.life / 0.18, 0, 1);
-    const mx = (z.x1 + z.x2) / 2 + (Math.random() - 0.5) * 26;
-    const my = (z.y1 + z.y2) / 2 + (Math.random() - 0.5) * 26;
+    const h1 = Math.sin((z.seed || zi * 13.7) + zapFrame * 12.9898) * 43758.5453;
+    const h2 = Math.sin((z.seed || zi * 13.7) + zapFrame * 78.233) * 43758.5453;
+    const mx = (z.x1 + z.x2) / 2 + ((h1 - Math.floor(h1)) - 0.5) * 26;
+    const my = (z.y1 + z.y2) / 2 + ((h2 - Math.floor(h2)) - 0.5) * 26;
     ctx.strokeStyle = 'rgba(255,210,63,0.45)'; ctx.lineWidth = 8;
     ctx.beginPath(); ctx.moveTo(z.x1, z.y1); ctx.lineTo(mx, my); ctx.lineTo(z.x2, z.y2); ctx.stroke();
     ctx.strokeStyle = '#fff5b8'; ctx.lineWidth = 2.8;
@@ -2419,30 +2446,41 @@ function render(nowMs) {
     ctx.restore();
   }
 
-  // V2 fading ball ribbon trails (1 stroke per ball instead of particles)
+  // V2 fading ball ribbon trails (batched by ball typeId: at most 8 strokes!)
   if (skin.id === 'v2' && profile.ribbonsEnabled && sim.balls.length) {
     ctx.save();
     ctx.lineCap = 'round';
+    ctx.globalAlpha = 0.28;
     _aliveBallIds.clear();
-    for (let bi = 0; bi < sim.balls.length; bi++) {
-      const ball = sim.balls[bi];
+    for (const bucket of _ribbonBuckets.values()) bucket.length = 0;
+    const balls = sim.balls;
+    for (let bi = 0; bi < balls.length; bi++) {
+      const ball = balls[bi];
       _aliveBallIds.add(ball.id);
-      const bt = BALL_MAP[ball.typeId] || BALL_MAP.standard;
       const tr = ballTrails.get(ball.id);
-      if (!tr || tr[0] < 0) continue;
-      const ptsCount = tr[1];
-      if (ptsCount < 2) continue;
-      const head = tr[0];
+      if (!tr || tr[0] < 0 || tr[1] < 2) continue;
+      const tid = ball.typeId || 'standard';
+      let bucket = _ribbonBuckets.get(tid);
+      if (!bucket) { bucket = []; _ribbonBuckets.set(tid, bucket); }
+      bucket.push(ball);
+    }
+    for (const [tid, bucket] of _ribbonBuckets) {
+      if (!bucket.length) continue;
+      const bt = BALL_MAP[tid] || BALL_MAP.standard;
       ctx.strokeStyle = bt.color;
-      ctx.globalAlpha = 0.28;
-      ctx.lineWidth = (ball.r || BALL_R) * 0.9;
+      ctx.lineWidth = (bt.radius || BALL_R) * 0.9;
       ctx.beginPath();
-      for (let i = 0; i < ptsCount; i++) {
-        const slot = (head - i + 4) % 4;
-        const px = tr[2 + slot * 2];
-        const py = tr[3 + slot * 2];
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
+      for (let bi = 0; bi < bucket.length; bi++) {
+        const tr = ballTrails.get(bucket[bi].id);
+        const head = tr[0];
+        const ptsCount = tr[1];
+        for (let i = 0; i < ptsCount; i++) {
+          const slot = (head - i + 4) % 4;
+          const px = tr[2 + slot * 2];
+          const py = tr[3 + slot * 2];
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
       }
       ctx.stroke();
     }
@@ -2453,7 +2491,9 @@ function render(nowMs) {
   }
 
   // balls (pre-baked glow sprites — zero shadowBlur per frame!)
-  for (const ball of sim.balls) {
+  _explosiveRings.length = 0;
+  for (let bi = 0; bi < sim.balls.length; bi++) {
+    const ball = sim.balls[bi];
     const bt = BALL_MAP[ball.typeId] || BALL_MAP.standard;
     const R = ball.r || BALL_R;
     const spr = renderCache.ballSprite(skin, bt, R * pxScale);
@@ -2467,13 +2507,19 @@ function render(nowMs) {
     } else {
       ctx.drawImage(spr.canvas, ball.x - halfLog, ball.y - halfLog, halfLog * 2, halfLog * 2);
     }
-    if (ball.explodeOnHit && !ball.explosionUsed) {
-      ctx.beginPath();
-      ctx.arc(ball.x, ball.y, R + 6 + Math.sin(t * 9 + ball.id) * 2, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(255,56,96,0.68)';
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
+    if (ball.explodeOnHit && !ball.explosionUsed) _explosiveRings.push(ball);
+  }
+  if (_explosiveRings.length) {
+    ctx.strokeStyle = 'rgba(255,56,96,0.68)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    for (let i = 0; i < _explosiveRings.length; i++) {
+      const ball = _explosiveRings[i];
+      const rrBall = (ball.r || BALL_R) + 6 + Math.sin(t * 9 + ball.id) * 2;
+      ctx.moveTo(ball.x + rrBall, ball.y);
+      ctx.arc(ball.x, ball.y, rrBall, 0, Math.PI * 2);
     }
+    ctx.stroke();
   }
 
   // explosion flashes (Classic sprite or V2 expanding soft glow ring)
@@ -2513,11 +2559,11 @@ function render(nowMs) {
     ctx.beginPath(); ctx.arc(r.x, r.y, 8 + r.r * k * 0.55, 0, Math.PI * 2); ctx.stroke();
   }
   ctx.globalAlpha = 1;
-  for (const f of floaters) {
+  for (let fi = 0; fi < floaters.length; fi++) {
+    const f = floaters[fi];
     ctx.globalAlpha = clamp(f.life / 1.15, 0, 1);
-    ctx.font = `900 ${f.size}px system-ui`; ctx.textAlign = 'center';
-    ctx.strokeStyle = 'rgba(10,4,24,0.8)'; ctx.lineWidth = 5; ctx.strokeText(f.text, f.x, f.y);
-    ctx.fillStyle = f.color; ctx.fillText(f.text, f.x, f.y);
+    const spr = renderCache.floaterSprite(f.text, f.color, f.size, pxScale);
+    ctx.drawImage(spr.canvas, f.x - spr.w / 2, f.y - spr.h / 2, spr.w, spr.h);
   }
   ctx.globalAlpha = 1;
 
@@ -2692,11 +2738,16 @@ function frame(nowMs) {
     if (sim.phase === 'firing') {
       const h = 1 / 60;
       const activeSpeed = spectating ? (spectateTargetSpeed || 1) : SPEEDS[settings.speedIdx];
-      simAccum = Math.min(simAccum + dt * activeSpeed, h * 14);
-      while (simAccum >= h && sim.phase !== 'done') {
+      const maxSteps = activeSpeed >= 4 ? 8 : activeSpeed >= 2 ? 5 : 3;
+      simAccum = Math.min(simAccum + dt * activeSpeed, h * (maxSteps + 2));
+      const simStart = performance.now();
+      let ranSteps = 0;
+      while (simAccum >= h && sim.phase !== 'done' && ranSteps < maxSteps) {
         stepSimulation(sim, h);
         simAccum -= h;
+        ranSteps++;
       }
+      lastSimDurMs = performance.now() - simStart;
       // Ball trails: V2 uses ring-buffer ribbons; Classic uses scaled pooled particles.
       if (settings.graphicsSet === 'v2' && governor.getProfile().ribbonsEnabled) {
         for (const b of sim.balls) {
@@ -2820,7 +2871,7 @@ function frame(nowMs) {
     const prof = governor.getProfile();
     const gLabel = settings.graphicsSet === 'v2' ? 'V2' : 'Classic';
     const qLabel = settings.quality === 'auto' ? `Auto(T${prof.tier})` : settings.quality;
-    $('fps-hud').textContent = `${fps} FPS · ${lastRenderDurMs.toFixed(1)}ms · ${gLabel} · ${qLabel} · ${sim ? sim.balls.length : 0}b · ${particlePool.count}p`;
+    $('fps-hud').textContent = `${fps} FPS · sim ${lastSimDurMs.toFixed(1)} · ren ${lastRenderDurMs.toFixed(1)}ms · ${gLabel} · ${qLabel} · ${sim ? sim.balls.length : 0}b · ${particlePool.count}p`;
   }
 }
 
@@ -4363,6 +4414,7 @@ window.BBB = {
       tier: governor.getProfile().tier,
       dpr: view.dpr,
       fps: Math.round(1000 / Math.max(1, fpsEmaMs)),
+      simMs: +lastSimDurMs.toFixed(2),
       renderMs: +lastRenderDurMs.toFixed(2),
       particles: particlePool.count,
       balls: sim ? sim.balls.length : 0,

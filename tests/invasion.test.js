@@ -110,6 +110,7 @@ test('Stage A: all 50 normal base Invasion levels are solvable in one burst', ()
 
 test('Stage B: all 50 full moving-enemy Invasion levels are solvable in one burst', () => {
   for (const lvl of INVASION_LEVELS) {
+    assert.ok(lvl.burst >= 6 && lvl.burst <= 46, `L${lvl.id} burst=${lvl.burst} out of [6, 46]`);
     const sim = simulate(lvl, lvl.solutionAngle, { maxTime: 30 });
     assert.equal(
       sim.result,
@@ -119,7 +120,7 @@ test('Stage B: all 50 full moving-enemy Invasion levels are solvable in one burs
     assert.equal(remainingDestructible(sim), 0);
     assert.equal(remainingEnemies(sim), 0);
     assert.ok(sim.time <= 30);
-    assert.ok(Math.abs(lvl.solutionAngle) <= 48);
+    assert.ok(Math.abs(lvl.solutionAngle) <= 44, `L${lvl.id} sol=${lvl.solutionAngle}° too extreme`);
   }
 });
 
@@ -133,9 +134,9 @@ test('difficulty sanity: sampled Invasion levels are not trivial and late tiers 
     }
     return wins / angles.length;
   };
-  const ch1 = (sampleWinRate(201) + sampleWinRate(206)) / 2;
-  const ch5 = (sampleWinRate(245) + sampleWinRate(250)) / 2;
+  const ch1 = [201, 203, 205, 207, 209].reduce((s, id) => s + sampleWinRate(id), 0) / 5;
+  const ch5 = [241, 243, 245, 247, 249].reduce((s, id) => s + sampleWinRate(id), 0) / 5;
   assert.ok(ch1 < 0.85, `Ch1 too easy: ${(ch1 * 100).toFixed(0)}%`);
-  assert.ok(ch5 < 0.50, `Ch5 too easy: ${(ch5 * 100).toFixed(0)}%`);
+  assert.ok(ch5 < 0.40, `Ch5 too easy: ${(ch5 * 100).toFixed(0)}%`);
   assert.ok(ch5 < ch1, `Expected Ch5 (${(ch5 * 100).toFixed(0)}%) harder than Ch1 (${(ch1 * 100).toFixed(0)}%)`);
 });

@@ -13,7 +13,7 @@ import {
   ParticlePool,
   trailEmitChance,
 } from '../src/render/particles.js';
-import { computeLauncherQueue, DOCK_BOTTOM_Y } from '../src/render/launcher.js';
+import { drawSingularityLauncher, computeLauncherQueue, DOCK_BOTTOM_Y } from '../src/render/launcher.js';
 import {
   isTargetBlock,
   computeTargetPulseState,
@@ -334,6 +334,77 @@ test('drawEnemyPaths and drawEnemies balance save/restore across all 5 enemy typ
   }));
   const ctx = makeMockCtx();
   drawEnemyPaths(ctx, enemies, 0.5, { aiming: true });
+  // Static tracks should be cached on non-roam enemies
+  const drifter = enemies.find((e) => e.typeId === 'drifter');
+  assert.ok(Array.isArray(drifter._trackPts) && drifter._trackPts.length >= 2);
+  const cachedRef = drifter._trackPts;
+  drawEnemyPaths(ctx, enemies, 0.6, { aiming: true });
+  assert.equal(drifter._trackPts, cachedRef, 'static track polyline reused across frames');
   drawEnemies(ctx, enemies, 0.5, 0.5, null, 2, { reducedMotion: false, lowQuality: false });
   assert.equal(ctx.state.saveCount, ctx.state.restoreCount);
+
+  // lowQuality skips enemy paths while firing
+  const ctxLow = makeMockCtx();
+  drawEnemyPaths(ctxLow, enemies, 0.5, { aiming: false, lowQuality: true });
+  assert.equal(ctxLow.state.saveCount, 0);
+});
+
+test('drawSingularityLauncher uses cached dock/parts/dotSprite and balances save/restore', () => {
+  const noop = () => {};
+  const calls = { dock: 0, parts: [], dots: 0, save: 0, restore: 0 };
+  const mockCtx = {
+    globalAlpha: 1,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    font: '',
+    textAlign: 'center',
+    textBaseline: 'alphabetic',
+    save() { calls.save++; },
+    restore() { calls.restore++; },
+    translate: noop,
+    rotate: noop,
+    scale: noop,
+    beginPath: noop,
+    moveTo: noop,
+    lineTo: noop,
+    arc: noop,
+    arcTo: noop,
+    ellipse: noop,
+    quadraticCurveTo: noop,
+    closePath: noop,
+    fill: noop,
+    stroke: noop,
+    fillText: noop,
+    measureText: (t) => ({ width: t.length * 6 }),
+    drawImage: noop,
+    createLinearGradient: () => ({ addColorStop: noop }),
+    createRadialGradient: () => ({ addColorStop: noop }),
+  };
+  const mockCache = {
+    launcherDockCanvas() { calls.dock++; return { canvas: {}, x0: -136, y0: -30, w: 272, h: 102 }; },
+    launcherPartCanvas(key, x0, y0, w, h) { calls.parts.push(key); return { canvas: {}, x0, y0, w, h }; },
+    dotSprite() { calls.dots++; return {}; },
+    ballSprite() { return { canvas: {}, halfSize: 12 }; },
+  };
+  drawSingularityLauncher(mockCtx, {
+    angleRad: 0.2,
+    recoilPx: 2,
+    launchPulse: 0.5,
+    aimCharge: 0.4,
+    dockSlide: 0.2,
+    aiming: true,
+    firing: false,
+    t: 1.2,
+    spawnQueue: Array(12).fill('standard'),
+    renderCache: mockCache,
+    pxScale: 2,
+    qualityTier: 0,
+  });
+  assert.equal(calls.save, calls.restore);
+  assert.equal(calls.dock, 1);
+  assert.ok(calls.parts.includes('yoke') && calls.parts.includes('arm-l') && calls.parts.includes('arm-r'));
+  assert.ok(calls.dots >= 2, 'seam and core aura use dotSprite cache');
 });

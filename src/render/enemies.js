@@ -44,8 +44,18 @@ export function getInvasionBackdropImg() {
   return invasionBgImg && invasionBgImg.complete && invasionBgImg.naturalWidth ? invasionBgImg : null;
 }
 
-export function drawEnemyPaths(ctx, enemies, timeSec = 0, { aiming = true, reducedMotion = false } = {}) {
+function getStaticTrackPts(e) {
+  const key = `${e.motion}:${e.startX}:${e.startY}:${e.minX}:${e.maxX}:${e.rx}:${e.ry}:${e.ampY}:${e.freq}`;
+  if (e._trackKey === key && e._trackPts) return e._trackPts;
+  const pts = sampleEnemyTrack(e, e.motion === 'patrol' ? 2 : 28);
+  e._trackKey = key;
+  e._trackPts = pts;
+  return pts;
+}
+
+export function drawEnemyPaths(ctx, enemies, timeSec = 0, { aiming = true, reducedMotion = false, lowQuality = false } = {}) {
   if (!enemies || !enemies.length) return;
+  if (lowQuality && !aiming) return;
   const alphaBase = aiming ? 0.56 : 0.22;
   ctx.save();
   ctx.lineCap = 'round';
@@ -53,34 +63,29 @@ export function drawEnemyPaths(ctx, enemies, timeSec = 0, { aiming = true, reduc
   for (let i = 0; i < enemies.length; i++) {
     const e = enemies[i];
     if (!e.alive) continue;
-    const pts = sampleEnemyTrack(e, e.motion === 'patrol' ? 2 : 28);
-    if (pts.length < 2) continue;
     const col = e.def?.glow || '#5ce1ff';
 
-    ctx.save();
-    ctx.globalAlpha = alphaBase;
-    ctx.strokeStyle = col;
-    ctx.lineWidth = aiming ? 2.4 : 1.6;
-    ctx.setLineDash(e.motion === 'roam' ? [5, 5] : [8, 8]);
-    if (!reducedMotion) ctx.lineDashOffset = -timeSec * 22;
-    ctx.beginPath();
-    ctx.moveTo(pts[0][0], pts[0][1]);
-    for (let j = 1; j < pts.length; j++) ctx.lineTo(pts[j][0], pts[j][1]);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    // End caps or arrow tip
-    if (e.motion === 'patrol' || e.motion === 'wave') {
-      ctx.fillStyle = col;
-      for (const endPt of [pts[0], pts[pts.length - 1]]) {
-        ctx.beginPath();
-        ctx.arc(endPt[0], endPt[1], 3.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    } else if (e.motion === 'roam') {
-      const a = pts[0], b = pts[1];
-      const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
-      ctx.translate(b[0], b[1]);
+    if (e.motion === 'roam') {
+      const vx = e.vx ?? 1;
+      const vy = e.vy ?? 0.5;
+      const m = Math.hypot(vx, vy) || 1;
+      const ax = e.x;
+      const ay = e.y;
+      const bx = ax + (vx / m) * 56;
+      const by = ay + (vy / m) * 56;
+      const ang = Math.atan2(by - ay, bx - ax);
+      ctx.save();
+      ctx.globalAlpha = alphaBase;
+      ctx.strokeStyle = col;
+      ctx.lineWidth = aiming ? 2.4 : 1.6;
+      ctx.setLineDash([5, 5]);
+      if (!reducedMotion) ctx.lineDashOffset = -timeSec * 22;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.translate(bx, by);
       ctx.rotate(ang);
       ctx.fillStyle = col;
       ctx.beginPath();
@@ -89,6 +94,33 @@ export function drawEnemyPaths(ctx, enemies, timeSec = 0, { aiming = true, reduc
       ctx.lineTo(-4, 4.5);
       ctx.closePath();
       ctx.fill();
+      ctx.restore();
+      continue;
+    }
+
+    const pts = getStaticTrackPts(e);
+    if (pts.length < 2) continue;
+
+    ctx.save();
+    ctx.globalAlpha = alphaBase;
+    ctx.strokeStyle = col;
+    ctx.lineWidth = aiming ? 2.4 : 1.6;
+    ctx.setLineDash([8, 8]);
+    if (!reducedMotion) ctx.lineDashOffset = -timeSec * 22;
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let j = 1; j < pts.length; j++) ctx.lineTo(pts[j][0], pts[j][1]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // End caps
+    if (e.motion === 'patrol' || e.motion === 'wave') {
+      ctx.fillStyle = col;
+      for (const endPt of [pts[0], pts[pts.length - 1]]) {
+        ctx.beginPath();
+        ctx.arc(endPt[0], endPt[1], 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
     ctx.restore();
   }
@@ -180,12 +212,14 @@ export function drawEnemies(
 
     // 2. Type-specific live rings underneath
     if (e.typeId === 'drifter') {
-      const hoverPulse = reducedMotion ? 1 : 0.92 + 0.08 * Math.sin(timeSec * 7 + e.uid);
-      ctx.strokeStyle = 'rgba(92,225,255,0.55)';
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.ellipse(0, r * 0.62, r * 0.78 * hoverPulse, r * 0.24, 0, 0, Math.PI * 2);
-      ctx.stroke();
+      if (!lowQuality) {
+        const hoverPulse = reducedMotion ? 1 : 0.92 + 0.08 * Math.sin(timeSec * 7 + e.uid);
+        ctx.strokeStyle = 'rgba(92,225,255,0.55)';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.ellipse(0, r * 0.62, r * 0.78 * hoverPulse, r * 0.24, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
     } else if (e.typeId === 'aegis_beetle' && e.shield > 0) {
       ctx.save();
       ctx.rotate(reducedMotion ? 0 : timeSec * 0.7);
@@ -217,21 +251,28 @@ export function drawEnemies(
         ctx.setLineDash([]);
       }
     } else if (e.typeId === 'splitter_slime' && !e.isMini) {
-      ctx.strokeStyle = 'rgba(99, 245, 178, 0.55)';
-      ctx.lineWidth = 2;
-      ctx.setLineDash([6, 6]);
-      ctx.lineDashOffset = reducedMotion ? 0 : timeSec * 16;
-      ctx.beginPath();
-      ctx.arc(0, 0, r + 6, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
+      if (!lowQuality) {
+        ctx.strokeStyle = 'rgba(99, 245, 178, 0.55)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 6]);
+        ctx.lineDashOffset = reducedMotion ? 0 : timeSec * 16;
+        ctx.beginPath();
+        ctx.arc(0, 0, r + 6, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
     } else if (e.typeId === 'pyro_imp') {
-      const warn = e.hp <= 1 ? (0.65 + 0.35 * Math.sin(timeSec * 18)) : 0.42;
-      ctx.strokeStyle = `rgba(255, 110, 64, ${warn.toFixed(2)})`;
-      ctx.lineWidth = e.hp <= 1 ? 3.2 : 2;
-      ctx.beginPath();
-      ctx.arc(0, 0, r + 6 + (reducedMotion ? 0 : Math.sin(timeSec * 8) * 2), 0, Math.PI * 2);
-      ctx.stroke();
+      if (!lowQuality || e.hp <= 1) {
+        const warn = e.hp <= 1 ? (0.65 + 0.35 * Math.sin(timeSec * 18)) : 0.42;
+        ctx.save();
+        ctx.globalAlpha *= warn;
+        ctx.strokeStyle = '#ff6e40';
+        ctx.lineWidth = e.hp <= 1 ? 3.2 : 2;
+        ctx.beginPath();
+        ctx.arc(0, 0, r + 6 + (reducedMotion ? 0 : Math.sin(timeSec * 8) * 2), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
     }
 
     // 3. Sprite body (with squash/stretch + subtle banking tilt)
@@ -244,7 +285,10 @@ export function drawEnemies(
     const sprite = getEnemySprite(e.typeId, e.isMini);
     if (sprite) {
       const drawSize = r * 2.55;
-      ctx.drawImage(sprite, -drawSize / 2, -drawSize / 2, drawSize, drawSize);
+      const drawImg = renderCache?.enemySprite
+        ? renderCache.enemySprite(e.isMini ? `${e.typeId}:mini` : e.typeId, sprite, drawSize * pxScale)
+        : sprite;
+      ctx.drawImage(drawImg, -drawSize / 2, -drawSize / 2, drawSize, drawSize);
     } else {
       drawProceduralEnemyFallback(ctx, e, r);
     }

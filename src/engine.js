@@ -5,7 +5,7 @@ import { BLOCK_MAP } from './blocks.js';
 import { expandLoadout, ballTypeById } from './balls.js';
 import {
   FIELD_W, FIELD_H, COLS, CELL, GRID_TOP,
-  getShape, resolveArenaWalls, clampInsideArena,
+  getShape, resolveArenaWalls, clampInsideArena, isInsideSafeArena,
 } from './shapes.js';
 import {
   MAX_ENEMIES, ENEMY_MAX_Y, enemyTypeById, isEnemyPhasedOff, computeEnemyInitialPos,
@@ -423,15 +423,27 @@ function neighboursOf(sim, block) {
   return out;
 }
 function nearestBlocks(sim, from, n, radius, exclude) {
-  return sim.blocks.filter(b => b.alive && !b.utility && b !== exclude)
-    .map(b => ({ b, d: Math.hypot(b.cx - from.cx, b.cy - from.cy) }))
-    .filter(o => o.d <= radius).sort((x, y) => x.d - y.d).slice(0, n).map(o => o.b);
+  const rSq = radius * radius;
+  const blocks = sim.blocks;
+  const candidates = [];
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (!b.alive || b.utility || b === exclude) continue;
+    const dx = b.cx - from.cx, dy = b.cy - from.cy;
+    const dSq = dx * dx + dy * dy;
+    if (dSq <= rSq) candidates.push({ b, dSq });
+  }
+  candidates.sort((x, y) => x.dSq - y.dSq);
+  const out = [];
+  const lim = Math.min(n, candidates.length);
+  for (let i = 0; i < lim; i++) out.push(candidates[i].b);
+  return out;
 }
 
 export function damageEnemy(sim, enemy, rawDmg, opts = {}) {
   const kind = opts.kind || 'hit';
   if (!enemy || !enemy.alive) return 0;
-  if (kind === 'hit' && isEnemyPhasedOff(enemy, sim.time)) {
+  if ((kind === 'hit' || kind === 'explosion') && isEnemyPhasedOff(enemy, sim.time)) {
     ev(sim, { kind: 'enemyPhased', x: enemy.x, y: enemy.y, typeId: enemy.typeId });
     return 0;
   }
@@ -470,50 +482,80 @@ export function damageEnemy(sim, enemy, rawDmg, opts = {}) {
 }
 
 function triggerExplosion(sim, x, y, spec, originBlock) {
-  ev(sim, { kind: 'explode', x, y, r: spec.r || 120, pagemode: spec.mode });
+  const r = spec.r || 0;
+  ev(sim, { kind: 'explode', x, y, r: r || 120, pagemode: spec.mode });
   const hurt = (b, dmg) => {
     if (!b.alive || b.utility || b === originBlock) return;
     let d = dmg;
     if (b.def.fx.flammable) d += 2;
     damageBlock(sim, b, d, { kind: 'explosion' });
   };
-  let targets = [];
-  if (spec.mode === 'row') targets = sim.blocks.filter(b => b.alive && b.row === (originBlock?.row ?? -1));
-  else if (spec.mode === 'col') targets = sim.blocks.filter(b => b.alive && b.col === (originBlock?.col ?? -1));
-  else if (spec.mode === 'cross' && originBlock) targets = sim.blocks.filter(b => b.alive && (b.row === originBlock.row || b.col === originBlock.col));
-  else {
-    targets = sim.blocks.filter(b => b.alive && Math.hypot(b.cx - x, b.cy - y) <= spec.r);
-    targets.forEach(b => {
-      const dist = Math.hypot(b.cx - x, b.cy - y);
-      hurt(b, !spec.noFalloff && dist > spec.r * 0.6 ? Math.max(1, spec.dmg - 2) : spec.dmg);
-    });
-    targets = [];
+  const blocks = sim.blocks;
+  if (spec.mode === 'row') {
+    const row = originBlock?.row ?? -1;
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (b.alive && b.row === row) hurt(b, spec.dmg);
+    }
+  } else if (spec.mode === 'col') {
+    const col = originBlock?.col ?? -1;
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (b.alive && b.col === col) hurt(b, spec.dmg);
+    }
+  } else if (spec.mode === 'cross' && originBlock) {
+    const row = originBlock.row, col = originBlock.col;
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (b.alive && (b.row === row || b.col === col)) hurt(b, spec.dmg);
+    }
+  } else {
+    const rSq = r * r;
+    const falloffSq = (r * 0.6) * (r * 0.6);
+    const noFalloff = !!spec.noFalloff;
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (!b.alive) continue;
+      const dx = b.cx - x, dy = b.cy - y;
+      const dSq = dx * dx + dy * dy;
+      if (dSq <= rSq) {
+        hurt(b, !noFalloff && dSq > falloffSq ? Math.max(1, spec.dmg - 2) : spec.dmg);
+      }
+    }
   }
-  targets.forEach(b => hurt(b, spec.dmg));
-  if (sim.enemies && sim.enemies.length > 0) {
-    for (let i = 0; i < sim.enemies.length; i++) {
-      const e = sim.enemies[i];
+  const enemies = sim.enemies;
+  if (enemies && enemies.length > 0) {
+    const falloffSq = (r * 0.6) * (r * 0.6);
+    const noFalloff = !!spec.noFalloff;
+    const band = CELL * 0.65;
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
       if (!e.alive) continue;
       if (spec.mode === 'row' && originBlock) {
-        if (Math.abs(e.y - originBlock.cy) <= CELL * 0.65 + e.r) damageEnemy(sim, e, spec.dmg, { kind: 'explosion' });
+        if (Math.abs(e.y - originBlock.cy) <= band + e.r) damageEnemy(sim, e, spec.dmg, { kind: 'explosion' });
       } else if (spec.mode === 'col' && originBlock) {
-        if (Math.abs(e.x - originBlock.cx) <= CELL * 0.65 + e.r) damageEnemy(sim, e, spec.dmg, { kind: 'explosion' });
+        if (Math.abs(e.x - originBlock.cx) <= band + e.r) damageEnemy(sim, e, spec.dmg, { kind: 'explosion' });
       } else if (spec.mode === 'cross' && originBlock) {
-        if (Math.abs(e.y - originBlock.cy) <= CELL * 0.65 + e.r || Math.abs(e.x - originBlock.cx) <= CELL * 0.65 + e.r) {
+        if (Math.abs(e.y - originBlock.cy) <= band + e.r || Math.abs(e.x - originBlock.cx) <= band + e.r) {
           damageEnemy(sim, e, spec.dmg, { kind: 'explosion' });
         }
       } else {
-        const dist = Math.hypot(e.x - x, e.y - y);
-        if (dist <= (spec.r || 0) + e.r * 0.5) {
-          const d = !spec.noFalloff && dist > spec.r * 0.6 ? Math.max(1, spec.dmg - 2) : spec.dmg;
+        const dx = e.x - x, dy = e.y - y;
+        const dSq = dx * dx + dy * dy;
+        const reach = r + e.r * 0.5;
+        if (dSq <= reach * reach) {
+          const d = !noFalloff && dSq > falloffSq ? Math.max(1, spec.dmg - 2) : spec.dmg;
           damageEnemy(sim, e, d, { kind: 'explosion' });
         }
       }
     }
   }
-  (spec.secondaries || []).forEach(s => {
-    sim.scheduled.push({ at: sim.time + s.delay, kind: 'secondary', x, y, r: s.r, dmg: s.dmg });
-  });
+  if (spec.secondaries) {
+    for (let i = 0; i < spec.secondaries.length; i++) {
+      const s = spec.secondaries[i];
+      sim.scheduled.push({ at: sim.time + s.delay, kind: 'secondary', x, y, r: s.r, dmg: s.dmg });
+    }
+  }
 }
 
 function applyDeathEffects(sim, entry) {
@@ -529,17 +571,26 @@ function applyDeathEffects(sim, entry) {
   if (fx.explode) triggerExplosion(sim, block.cx, block.cy, fx.explode, block);
   if (fx.crumble && fx.crumble.dmg > 0) neighboursOf(sim, block).forEach(b => damageBlock(sim, b, fx.crumble.dmg, { kind: 'explosion' }));
   if (fx.dominoOnDeath) {
-    [-1, 1].forEach(dc => {
-      const t = sim.blocks.find(b => b.alive && b.row === block.row && b.col === block.col + dc);
-      if (t) damageBlock(sim, t, fx.dominoOnDeath.dmg, { kind: 'explosion' });
-    });
+    const grid = sim.blockGrid;
+    const rowOff = block.row * COLS;
+    for (const dc of [-1, 1]) {
+      const c = block.col + dc;
+      if (c < 0 || c >= COLS) continue;
+      const t = grid[rowOff + c];
+      if (t && t.alive) damageBlock(sim, t, fx.dominoOnDeath.dmg, { kind: 'explosion' });
+    }
   }
   if (fx.chainNearestOnDeath) {
     nearestBlocks(sim, block, fx.chainNearestOnDeath.targets, fx.chainNearestOnDeath.radius, block)
       .forEach(b => damageBlock(sim, b, fx.chainNearestOnDeath.dmg, { kind: 'zap' }));
     if (sim.enemies?.length) {
-      for (const e of sim.enemies) {
-        if (e.alive && Math.hypot(e.x - block.cx, e.y - block.cy) <= fx.chainNearestOnDeath.radius + e.r * 0.5) {
+      const rad = fx.chainNearestOnDeath.radius;
+      for (let i = 0; i < sim.enemies.length; i++) {
+        const e = sim.enemies[i];
+        if (!e.alive) continue;
+        const dx = e.x - block.cx, dy = e.y - block.cy;
+        const reach = rad + e.r * 0.5;
+        if (dx * dx + dy * dy <= reach * reach) {
           ev(sim, { kind: 'zap', x: block.cx, y: block.cy, x2: e.x, y2: e.y });
           damageEnemy(sim, e, fx.chainNearestOnDeath.dmg, { kind: 'zap' });
         }
@@ -547,10 +598,16 @@ function applyDeathEffects(sim, entry) {
     }
   }
   if (fx.solarOnDeath) {
-    sim.blocks.filter(b => b.alive && b.row === block.row).forEach(b => damageBlock(sim, b, fx.solarOnDeath.dmg, { kind: 'explosion' }));
+    const blocks = sim.blocks;
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (b.alive && b.row === block.row) damageBlock(sim, b, fx.solarOnDeath.dmg, { kind: 'explosion' });
+    }
     if (sim.enemies?.length) {
-      for (const e of sim.enemies) {
-        if (e.alive && Math.abs(e.y - block.cy) <= CELL * 0.65 + e.r) {
+      const band = CELL * 0.65;
+      for (let i = 0; i < sim.enemies.length; i++) {
+        const e = sim.enemies[i];
+        if (e.alive && Math.abs(e.y - block.cy) <= band + e.r) {
           damageEnemy(sim, e, fx.solarOnDeath.dmg, { kind: 'explosion' });
         }
       }
@@ -561,11 +618,25 @@ function applyDeathEffects(sim, entry) {
   }
   if (fx.chillNeighboursOnDeath) neighboursOf(sim, block).forEach(b => { b.chillT = fx.chillNeighboursOnDeath.dur; b.chillBonus = fx.chillNeighboursOnDeath.bonus; });
   if (fx.chillRadiusOnDeath) {
-    sim.blocks.filter(b => b.alive && Math.hypot(b.cx - block.cx, b.cy - block.cy) <= fx.chillRadiusOnDeath.radius)
-      .forEach(b => { b.chillT = fx.chillRadiusOnDeath.dur; b.chillBonus = fx.chillRadiusOnDeath.bonus; });
+    const cr = fx.chillRadiusOnDeath.radius;
+    const crSq = cr * cr;
+    const blocks = sim.blocks;
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (!b.alive) continue;
+      const dx = b.cx - block.cx, dy = b.cy - block.cy;
+      if (dx * dx + dy * dy <= crSq) {
+        b.chillT = fx.chillRadiusOnDeath.dur;
+        b.chillBonus = fx.chillRadiusOnDeath.bonus;
+      }
+    }
     if (sim.enemies?.length) {
-      for (const e of sim.enemies) {
-        if (e.alive && Math.hypot(e.x - block.cx, e.y - block.cy) <= fx.chillRadiusOnDeath.radius + e.r * 0.5) {
+      for (let i = 0; i < sim.enemies.length; i++) {
+        const e = sim.enemies[i];
+        if (!e.alive) continue;
+        const dx = e.x - block.cx, dy = e.y - block.cy;
+        const reach = cr + e.r * 0.5;
+        if (dx * dx + dy * dy <= reach * reach) {
           e.chillT = Math.max(e.chillT, fx.chillRadiusOnDeath.dur);
           e.chillBonus = Math.max(e.chillBonus, fx.chillRadiusOnDeath.bonus);
         }
@@ -574,11 +645,22 @@ function applyDeathEffects(sim, entry) {
   }
   if (fx.igniteNeighboursOnDeath) neighboursOf(sim, block).forEach(b => { b.burnT = fx.igniteNeighboursOnDeath.dur; b.burnDps = fx.igniteNeighboursOnDeath.dps; });
   if (fx.acidSplashOnDeath) {
-    sim.blocks.filter(b => b.alive && Math.hypot(b.cx - block.cx, b.cy - block.cy) <= fx.acidSplashOnDeath.radius)
-      .forEach(b => damageBlock(sim, b, fx.acidSplashOnDeath.dmg, { kind: 'explosion' }));
+    const ar = fx.acidSplashOnDeath.radius;
+    const arSq = ar * ar;
+    const blocks = sim.blocks;
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (!b.alive) continue;
+      const dx = b.cx - block.cx, dy = b.cy - block.cy;
+      if (dx * dx + dy * dy <= arSq) damageBlock(sim, b, fx.acidSplashOnDeath.dmg, { kind: 'explosion' });
+    }
     if (sim.enemies?.length) {
-      for (const e of sim.enemies) {
-        if (e.alive && Math.hypot(e.x - block.cx, e.y - block.cy) <= fx.acidSplashOnDeath.radius + e.r * 0.5) {
+      for (let i = 0; i < sim.enemies.length; i++) {
+        const e = sim.enemies[i];
+        if (!e.alive) continue;
+        const dx = e.x - block.cx, dy = e.y - block.cy;
+        const reach = ar + e.r * 0.5;
+        if (dx * dx + dy * dy <= reach * reach) {
           damageEnemy(sim, e, fx.acidSplashOnDeath.dmg, { kind: 'explosion' });
         }
       }
@@ -716,8 +798,13 @@ function applyOnHit(sim, block, ball, dmg) {
     nearestBlocks(sim, block, fx.chainZapOnHit.targets, fx.chainZapOnHit.radius, block)
       .forEach(b => { ev(sim, { kind: 'zap', x: block.cx, y: block.cy, x2: b.cx, y2: b.cy }); damageBlock(sim, b, fx.chainZapOnHit.dmg, { kind: 'zap' }); });
     if (sim.enemies?.length) {
-      for (const e of sim.enemies) {
-        if (e.alive && Math.hypot(e.x - block.cx, e.y - block.cy) <= fx.chainZapOnHit.radius + e.r * 0.5) {
+      const rad = fx.chainZapOnHit.radius;
+      for (let i = 0; i < sim.enemies.length; i++) {
+        const e = sim.enemies[i];
+        if (!e.alive) continue;
+        const dx = e.x - block.cx, dy = e.y - block.cy;
+        const reach = rad + e.r * 0.5;
+        if (dx * dx + dy * dy <= reach * reach) {
           ev(sim, { kind: 'zap', x: block.cx, y: block.cy, x2: e.x, y2: e.y });
           damageEnemy(sim, e, fx.chainZapOnHit.dmg, { kind: 'zap' });
         }
@@ -754,17 +841,22 @@ function applyBallOnHit(sim, block, ball) {
     };
     applyChill(block);
     if (ball.chillOnHit.r) {
-      for (const other of sim.blocks) {
+      const cr = ball.chillOnHit.r;
+      const crSq = cr * cr;
+      const blocks = sim.blocks;
+      for (let i = 0; i < blocks.length; i++) {
+        const other = blocks[i];
         if (!other.alive || other.utility || other === block) continue;
-        if (Math.hypot(other.cx - block.cx, other.cy - block.cy) <= ball.chillOnHit.r) {
-          applyChill(other);
-        }
+        const dx = other.cx - block.cx, dy = other.cy - block.cy;
+        if (dx * dx + dy * dy <= crSq) applyChill(other);
       }
       if (sim.enemies?.length) {
-        for (const e of sim.enemies) {
-          if (e.alive && Math.hypot(e.x - block.cx, e.y - block.cy) <= ball.chillOnHit.r + e.r * 0.5) {
-            applyChill(e);
-          }
+        for (let i = 0; i < sim.enemies.length; i++) {
+          const e = sim.enemies[i];
+          if (!e.alive) continue;
+          const dx = e.x - block.cx, dy = e.y - block.cy;
+          const reach = cr + e.r * 0.5;
+          if (dx * dx + dy * dy <= reach * reach) applyChill(e);
         }
       }
     }
@@ -794,12 +886,16 @@ function applyBallOnHit(sim, block, ball) {
         }
       }
       if (sim.enemies?.length) {
-        for (const e of sim.enemies) {
-          if (!e.alive) continue;
+        const eSplashDur = sDur * 0.5;
+        const eSplashDps = sDpsBase * 0.65;
+        for (let i = 0; i < sim.enemies.length; i++) {
+          const e = sim.enemies[i];
+          if (!e.alive || e.shield > 0) continue;
           const dx = e.x - block.cx, dy = e.y - block.cy;
-          if (dx * dx + dy * dy <= (ball.burnOnHit.splashR + e.r * 0.5) ** 2) {
-            e.burnT = Math.max(e.burnT || 0, sDur);
-            e.burnDps = Math.max(e.burnDps || 0, sDpsBase);
+          const reach = ball.burnOnHit.splashR + e.r * 0.5;
+          if (dx * dx + dy * dy <= reach * reach) {
+            e.burnT = Math.max(e.burnT || 0, eSplashDur);
+            e.burnDps = Math.max(e.burnDps || 0, eSplashDps);
           }
         }
       }
@@ -827,40 +923,65 @@ function applyBallOnHitEnemy(sim, enemy, ball) {
     };
     applyChill(enemy);
     if (ball.chillOnHit.r) {
-      for (const b of sim.blocks) {
+      const cr = ball.chillOnHit.r;
+      const crSq = cr * cr;
+      const blocks = sim.blocks;
+      for (let i = 0; i < blocks.length; i++) {
+        const b = blocks[i];
         if (!b.alive || b.utility) continue;
-        if (Math.hypot(b.cx - enemy.x, b.cy - enemy.y) <= ball.chillOnHit.r) applyChill(b);
+        const dx = b.cx - enemy.x, dy = b.cy - enemy.y;
+        if (dx * dx + dy * dy <= crSq) applyChill(b);
       }
-      for (const o of sim.enemies) {
+      const enemies = sim.enemies;
+      for (let i = 0; i < enemies.length; i++) {
+        const o = enemies[i];
         if (!o.alive || o === enemy) continue;
-        if (Math.hypot(o.x - enemy.x, o.y - enemy.y) <= ball.chillOnHit.r + o.r * 0.5) applyChill(o);
+        const dx = o.x - enemy.x, dy = o.y - enemy.y;
+        const reach = cr + o.r * 0.5;
+        if (dx * dx + dy * dy <= reach * reach) applyChill(o);
       }
     }
   }
   if (ball.burnOnHit) {
-    const baseDps = ball.burnOnHit.dps;
-    const maxDps = ball.burnOnHit.maxDps || ball.burnOnHit.dps;
-    enemy.burnT = Math.max(enemy.burnT || 0, ball.burnOnHit.dur);
-    if (ball.burnOnHit.maxDps && enemy.burnDps > 0) {
-      enemy.burnDps = Math.min(maxDps, enemy.burnDps + baseDps);
-    } else {
-      enemy.burnDps = Math.max(enemy.burnDps || 0, baseDps);
+    // Shielded moving enemies resist ignition; unshielded moving enemies shed
+    // heat rapidly in flight (1.5s cap, 1.0/s base, 1.5/s max).
+    if (!(enemy.shield > 0)) {
+      const eDur = Math.min(1.5, ball.burnOnHit.dur * 0.5);
+      const baseDps = Math.min(1.0, ball.burnOnHit.dps * 0.75);
+      const maxDps = Math.min(1.5, (ball.burnOnHit.maxDps || ball.burnOnHit.dps) * 0.75);
+      enemy.burnT = Math.max(enemy.burnT || 0, eDur);
+      if (ball.burnOnHit.maxDps && enemy.burnDps > 0) {
+        enemy.burnDps = Math.min(maxDps, enemy.burnDps + baseDps);
+      } else {
+        enemy.burnDps = Math.max(enemy.burnDps || 0, baseDps);
+      }
     }
     if (ball.burnOnHit.splashR && ball.burnOnHit.splashDps) {
+      const sR = ball.burnOnHit.splashR;
+      const sRSq = sR * sR;
       const sDur = ball.burnOnHit.splashDur || ball.burnOnHit.dur;
       const sDps = ball.burnOnHit.splashDps;
-      for (const b of sim.blocks) {
+      const blocks = sim.blocks;
+      for (let i = 0; i < blocks.length; i++) {
+        const b = blocks[i];
         if (!b.alive || b.utility) continue;
-        if (Math.hypot(b.cx - enemy.x, b.cy - enemy.y) <= ball.burnOnHit.splashR) {
+        const dx = b.cx - enemy.x, dy = b.cy - enemy.y;
+        if (dx * dx + dy * dy <= sRSq) {
           b.burnT = Math.max(b.burnT || 0, sDur);
           b.burnDps = Math.max(b.burnDps || 0, sDps + (b.def.fx.flammable ? 0.5 : 0));
         }
       }
-      for (const o of sim.enemies) {
-        if (!o.alive || o === enemy) continue;
-        if (Math.hypot(o.x - enemy.x, o.y - enemy.y) <= ball.burnOnHit.splashR + o.r * 0.5) {
-          o.burnT = Math.max(o.burnT || 0, sDur);
-          o.burnDps = Math.max(o.burnDps || 0, sDps);
+      const eSplashDur = sDur * 0.5;
+      const eSplashDps = sDps * 0.65;
+      const enemies = sim.enemies;
+      for (let i = 0; i < enemies.length; i++) {
+        const o = enemies[i];
+        if (!o.alive || o === enemy || o.shield > 0) continue;
+        const dx = o.x - enemy.x, dy = o.y - enemy.y;
+        const reach = sR + o.r * 0.5;
+        if (dx * dx + dy * dy <= reach * reach) {
+          o.burnT = Math.max(o.burnT || 0, eSplashDur);
+          o.burnDps = Math.max(o.burnDps || 0, eSplashDps);
         }
       }
     }
@@ -1190,12 +1311,13 @@ function stepBall(sim, ball, h) {
       }
       if (ball.phaseThrough && ball.phaseThrough.has(e.uid)) continue;
       const preVx = ball.vx, preVy = ball.vy;
-      // Piercer balls pass through enemies (counting toward pierceLimit).
-      if ((ball.pierceLimit || 0) > 0 && !ball.pierced.has(e.uid) && ball.pierced.size < ball.pierceLimit) {
+      // Piercer balls pass through unshielded enemies (counting toward pierceLimit).
+      if ((ball.pierceLimit || 0) > 0 && !ball.pierced.has(e.uid) && ball.pierced.size < ball.pierceLimit && !(e.shield > 0)) {
         ball.pierced.add(e.uid);
         if (ball.phaseThrough) ball.phaseThrough.add(e.uid);
         damageEnemy(sim, e, 1 + (ball.dmgBonus || 0), { kind: 'hit', sourceBall: ball, vx: preVx, vy: preVy });
         applyBallOnHitEnemy(sim, e, ball);
+        tryEnemyBlink(sim, e);
         processDeaths(sim);
         continue;
       }
@@ -1221,19 +1343,7 @@ function stepBall(sim, ball, h) {
       if (ball.bounces > 260) { ball.dead = true; ev(sim, { kind: 'ballFade', x: ball.x, y: ball.y }); break; }
       damageEnemy(sim, e, 1 + (ball.dmgBonus || 0), { kind: 'hit', sourceBall: ball, vx: preVx, vy: preVy });
       applyBallOnHitEnemy(sim, e, ball);
-      // Rift Wraith: short sideways blink whenever struck and still alive.
-      if (e.alive && e.def.fx.blinkOnHit && sim.time >= e.blinkCd) {
-        const ox = e.x, oy = e.y;
-        const bDist = e.def.fx.blinkOnHit.dist || 38;
-        const targetX = clamp(e.x + (e.dir || 1) * bDist, e.minX, e.maxX);
-        const bc = sim.arena ? clampInsideArena(sim.arena, targetX, e.y, e.r) : { x: targetX, y: e.y };
-        if (!enemyOverlapsBlock(sim.blocks, bc.x, bc.y, e.r)) {
-          e.x = bc.x;
-          e.y = Math.min(ENEMY_MAX_Y - e.r, bc.y);
-          e.blinkCd = sim.time + 0.45;
-          ev(sim, { kind: 'enemyBlink', x: ox, y: oy, x2: e.x, y2: e.y, typeId: e.typeId });
-        }
-      }
+      tryEnemyBlink(sim, e);
       processDeaths(sim);
       hitSolid = true;
       break;
@@ -1265,14 +1375,70 @@ function stepBall(sim, ball, h) {
   }
 }
 
-function enemyOverlapsBlock(blocks, px, py, r) {
+function tryEnemyBlink(sim, e) {
+  if (!e.alive || !e.def.fx.blinkOnHit || sim.time < e.blinkCd) return;
+  const ox = e.x, oy = e.y;
+  const bDist = e.def.fx.blinkOnHit.dist || 38;
+  const targetX = clamp(e.x + (e.dir || 1) * bDist, e.minX, e.maxX);
+  const bc = sim.arena ? clampInsideArena(sim.arena, targetX, e.y, e.r) : { x: targetX, y: e.y };
+  if (!enemyOverlapsBlockGrid(sim, bc.x, bc.y, e.r)) {
+    e.x = bc.x;
+    e.y = Math.min(ENEMY_MAX_Y - e.r, bc.y);
+    e.blinkCd = sim.time + 0.45;
+    ev(sim, { kind: 'enemyBlink', x: ox, y: oy, x2: e.x, y2: e.y, typeId: e.typeId });
+  }
+}
+
+function enemyOverlapsBlockGrid(sim, px, py, r) {
+  const rSq = r * r;
+  if (py + r >= GRID_TOP && py - r <= GRID_TOP + sim.gridRows * CELL) {
+    const c0 = clamp(Math.floor((px - r) / CELL), 0, COLS - 1);
+    const c1 = clamp(Math.floor((px + r) / CELL), 0, COLS - 1);
+    const r0 = clamp(Math.floor((py - r - GRID_TOP) / CELL), 0, sim.gridRows - 1);
+    const r1 = clamp(Math.floor((py + r - GRID_TOP) / CELL), 0, sim.gridRows - 1);
+    const grid = sim.blockGrid;
+    for (let row = r0; row <= r1; row++) {
+      const rowOff = row * COLS;
+      for (let col = c0; col <= c1; col++) {
+        const b = grid[rowOff + col];
+        if (!b || !b.alive || b.spawned || b.def.fx.gate || b.def.fx.portal) continue;
+        const cx = clamp(px, b.x, b.x + b.w);
+        const cy = clamp(py, b.y, b.y + b.h);
+        const dx = px - cx, dy = py - cy;
+        if (dx * dx + dy * dy < rSq) return b;
+      }
+    }
+  }
+  const sp = sim.spawnedBlocks;
+  if (sp && sp.length > 0) {
+    for (let i = 0; i < sp.length; i++) {
+      const b = sp[i];
+      if (!b.alive || b.def.fx.gate || b.def.fx.portal) continue;
+      const cx = clamp(px, b.x, b.x + b.w);
+      const cy = clamp(py, b.y, b.y + b.h);
+      const dx = px - cx, dy = py - cy;
+      if (dx * dx + dy * dy < rSq) return b;
+    }
+  }
+  return null;
+}
+
+function enemyOverlapsBlock(blocksOrCollider, px, py, r) {
+  if (!blocksOrCollider) return null;
+  if (blocksOrCollider.blockGrid) return enemyOverlapsBlockGrid(blocksOrCollider, px, py, r);
+  let blocks = blocksOrCollider;
+  if (!Array.isArray(blocksOrCollider)) {
+    if (py + r < blocksOrCollider.minY || py - r > blocksOrCollider.maxY) return null;
+    blocks = blocksOrCollider.blocks;
+  }
+  const rSq = r * r;
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
     if (!b.alive || b.def.fx.gate || b.def.fx.portal) continue;
     const cx = clamp(px, b.x, b.x + b.w);
     const cy = clamp(py, b.y, b.y + b.h);
     const dx = px - cx, dy = py - cy;
-    if (dx * dx + dy * dy < r * r) return b;
+    if (dx * dx + dy * dy < rSq) return b;
   }
   return null;
 }
@@ -1281,21 +1447,21 @@ function stepEnemyKinematic(e, dt, arena, blocks) {
   const effDt = e.chillT > 0 ? dt * 0.55 : dt;
   e.patrolT += effDt;
   if (e.motion === 'orbit') {
-    const a = e.phase + e.patrolT * (e.omega || 1.2);
-    const nx = e.startX + Math.cos(a) * (e.rx || 76);
-    const ny = Math.min(ENEMY_MAX_Y - e.r, e.startY + Math.sin(a) * (e.ry || 44));
+    const a = e.phase + e.patrolT * (e.omega ?? 1.2);
+    const nx = e.startX + Math.cos(a) * (e.rx ?? 76);
+    const ny = Math.min(ENEMY_MAX_Y - e.r, e.startY + Math.sin(a) * (e.ry ?? 44));
     e.vx = effDt > 0 ? (nx - e.x) / effDt : 0;
     e.vy = effDt > 0 ? (ny - e.y) / effDt : 0;
     e.x = nx; e.y = ny;
   } else if (e.motion === 'figure8') {
-    const a = e.phase + e.patrolT * (e.omega || 0.85);
-    const nx = e.startX + Math.sin(a) * (e.rx || 90);
-    const ny = Math.min(ENEMY_MAX_Y - e.r, e.startY + Math.sin(2 * a) * (e.ry || 34));
+    const a = e.phase + e.patrolT * (e.omega ?? 0.85);
+    const nx = e.startX + Math.sin(a) * (e.rx ?? 90);
+    const ny = Math.min(ENEMY_MAX_Y - e.r, e.startY + Math.sin(2 * a) * (e.ry ?? 34));
     e.vx = effDt > 0 ? (nx - e.x) / effDt : 0;
     e.vy = effDt > 0 ? (ny - e.y) / effDt : 0;
     e.x = nx; e.y = ny;
   } else if (e.motion === 'wave') {
-    const speed = Math.abs(e.speed || 105);
+    const speed = Math.abs(e.speed ?? 105);
     const prevX = e.x;
     let nx = e.x + (e.dir || 1) * speed * effDt;
     if (nx <= e.minX) { nx = e.minX; e.dir = 1; }
@@ -1305,12 +1471,16 @@ function stepEnemyKinematic(e, dt, arena, blocks) {
       e.dir = -(e.dir || 1);
       nx = prevX;
     }
-    const clamped = arena ? clampInsideArena(arena, nx, ny, e.r) : { x: nx, y: ny };
-    if (Math.abs(clamped.x - nx) > 0.5) e.dir = -(e.dir || 1);
+    let cx = nx, cy = ny;
+    if (arena && !isInsideSafeArena(arena, nx, ny, e.r + 0.5)) {
+      const clamped = clampInsideArena(arena, nx, ny, e.r);
+      if (Math.abs(clamped.x - nx) > 0.5) e.dir = -(e.dir || 1);
+      cx = clamped.x; cy = clamped.y;
+    }
     e.vx = (e.dir || 1) * speed;
-    e.vy = effDt > 0 ? (clamped.y - e.y) / effDt : 0;
-    e.x = clamped.x;
-    e.y = Math.min(ENEMY_MAX_Y - e.r, clamped.y);
+    e.vy = effDt > 0 ? (cy - e.y) / effDt : 0;
+    e.x = cx;
+    e.y = Math.min(ENEMY_MAX_Y - e.r, cy);
   } else if (e.motion === 'roam') {
     const prevX = e.x, prevY = e.y;
     e.x += e.vx * effDt;
@@ -1350,12 +1520,16 @@ function stepEnemyKinematic(e, dt, arena, blocks) {
       e.dir = -(e.dir || 1);
       nx = prevX;
     }
-    const clamped = arena ? clampInsideArena(arena, nx, ny, e.r) : { x: nx, y: ny };
-    if (Math.abs(clamped.x - nx) > 0.5) e.dir = -(e.dir || 1);
+    let cx = nx, cy = ny;
+    if (arena && !isInsideSafeArena(arena, nx, ny, e.r + 0.5)) {
+      const clamped = clampInsideArena(arena, nx, ny, e.r);
+      if (Math.abs(clamped.x - nx) > 0.5) e.dir = -(e.dir || 1);
+      cx = clamped.x; cy = clamped.y;
+    }
     e.vx = (e.dir || 1) * speed;
-    e.vy = effDt > 0 ? (clamped.y - e.y) / effDt : 0;
-    e.x = clamped.x;
-    e.y = Math.min(ENEMY_MAX_Y - e.r, clamped.y);
+    e.vy = effDt > 0 ? (cy - e.y) / effDt : 0;
+    e.x = cx;
+    e.y = Math.min(ENEMY_MAX_Y - e.r, cy);
   }
   if (Math.abs(e.vx) > 2) e.facing = e.vx < 0 ? -1 : 1;
 }
@@ -1367,7 +1541,7 @@ function stepEnemies(sim, dt) {
   for (let i = 0; i < enemies.length; i++) {
     const e = enemies[i];
     if (!e.alive) continue;
-    stepEnemyKinematic(e, dt, arena, sim.blocks);
+    stepEnemyKinematic(e, dt, arena, sim);
   }
 }
 
@@ -1386,13 +1560,22 @@ function tickStatusesAndPulses(sim, dt) {
       const p = b.def.fx.timedPulse;
       ev(sim, { kind: 'pulse', x: b.cx, y: b.cy, r: p.radius });
       if (p.mode === 'radius') {
-        sim.blocks.filter(t => t.alive && !t.utility && t !== b && Math.hypot(t.cx - b.cx, t.cy - b.cy) <= p.radius)
-          .forEach(t => damageBlock(sim, t, p.dmg, { kind: 'explosion' }));
+        const pr = p.radius;
+        const prSq = pr * pr;
+        const blocks = sim.blocks;
+        for (let bi = 0; bi < blocks.length; bi++) {
+          const t = blocks[bi];
+          if (!t.alive || t.utility || t === b) continue;
+          const dx = t.cx - b.cx, dy = t.cy - b.cy;
+          if (dx * dx + dy * dy <= prSq) damageBlock(sim, t, p.dmg, { kind: 'explosion' });
+        }
         if (sim.enemies?.length) {
-          for (const e of sim.enemies) {
-            if (e.alive && Math.hypot(e.x - b.cx, e.y - b.cy) <= p.radius + e.r * 0.5) {
-              damageEnemy(sim, e, p.dmg, { kind: 'explosion' });
-            }
+          for (let ei = 0; ei < sim.enemies.length; ei++) {
+            const e = sim.enemies[ei];
+            if (!e.alive) continue;
+            const dx = e.x - b.cx, dy = e.y - b.cy;
+            const reach = pr + e.r * 0.5;
+            if (dx * dx + dy * dy <= reach * reach) damageEnemy(sim, e, p.dmg, { kind: 'explosion' });
           }
         }
       }
@@ -1416,7 +1599,7 @@ function tickStatusesAndPulses(sim, dt) {
       if (e.burnT > 0) { e.burnT -= dt; dps += e.burnDps; }
       if (e.poisonT > 0) { e.poisonT -= dt; dps += e.poisonDps; }
       if (e.acidT > 0) { e.acidT -= dt; dps += e.acidDps; }
-      if (dps > 0) damageEnemy(sim, e, dps * dt, { kind: 'status' });
+      if (dps > 0 && !isEnemyPhasedOff(e, sim.time)) damageEnemy(sim, e, dps * dt, { kind: 'status' });
       const sr = e.def.fx.shieldRegen;
       if (sr && e.alive && e.maxShield > 0 && e.shield < e.maxShield) {
         if (sim.time - e.lastHitT > sr.delay) {
@@ -1445,8 +1628,10 @@ function applyMagnets(sim, dt) {
       const b = magnets[j];
       if (!b.alive) continue;
       const dx = b.cx - ball.x, dy = b.cy - ball.y;
-      const dist = Math.hypot(dx, dy);
-      if (dist > b.def.fx.magnet.radius || dist < 1) continue;
+      const rad = b.def.fx.magnet.radius;
+      const distSq = dx * dx + dy * dy;
+      if (distSq > rad * rad || distSq < 1) continue;
+      const dist = Math.sqrt(distSq);
       const dirx = dx / dist, diry = dy / dist;
       const sign = b.def.fx.magnet.mode === 'attract' ? 1 : -1;
       const tx = sign * dirx, ty = sign * diry;
@@ -1611,8 +1796,25 @@ export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null,
       });
     }
   }
-  const solid = blocks.filter(b => b.alive && !b.def.fx.gate && !b.def.fx.portal);
-  const portals = blocks.filter(b => b.alive && b.def.fx.portal);
+  const solid = [];
+  const portals = [];
+  let solidMinY = Infinity, solidMaxY = -Infinity;
+  let needPhaseLookup = pierceLimit > 0;
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (!b.alive) continue;
+    if (b.def.fx.portal) portals.push(b);
+    else if (!b.def.fx.gate) {
+      solid.push(b);
+      if (b.y < solidMinY) solidMinY = b.y;
+      if (b.y + b.h > solidMaxY) solidMaxY = b.y + b.h;
+      if (b.def.fx.pierce) needPhaseLookup = true;
+    }
+  }
+  const solidByUid = needPhaseLookup && solid.length ? new Map(solid.map(b => [b.uid, b])) : null;
+  const enemyByUid = clonedEnemies.length ? new Map(clonedEnemies.map(e => [e.uid, e])) : null;
+  const solidCollider = { blocks: solid, minY: solidMinY, maxY: solidMaxY };
+  const stBall = { x: 0, y: 0, vx: 0, vy: 0 };
   let { vx, vy } = degFromUp(clamp(angleDeg, -MAX_AIM_DEG, MAX_AIM_DEG));
   let x = SHOOTER.x, y = SHOOTER.y;
   const pts = [{ x, y }];
@@ -1706,12 +1908,12 @@ export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null,
     t += h;
     for (let ei = 0; ei < clonedEnemies.length; ei++) {
       const ce = clonedEnemies[ei];
-      if (ce.alive) stepEnemyKinematic(ce, h, arena, solid);
+      if (ce.alive) stepEnemyKinematic(ce, h, arena, solidCollider);
     }
     const prevX = x, prevY = y;
     x += vx * h; y += vy * h;
     let hit = false, isPortal = false;
-    const stBall = { x, y, vx, vy };
+    stBall.x = x; stBall.y = y; stBall.vx = vx; stBall.vy = vy;
     const wall = resolveArenaWalls(arena, stBall, prevX, prevY, R);
     if (wall.hit) {
       x = stBall.x; y = stBall.y; vx = stBall.vx; vy = stBall.vy;
@@ -1754,20 +1956,21 @@ export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null,
     }
     if (traveled >= maxDist) break;
     if (phaseThrough.size) {
-      for (const uid of [...phaseThrough]) {
-        const b = solid.find(s => s.uid === uid);
+      for (const uid of phaseThrough) {
+        const b = solidByUid ? solidByUid.get(uid) : null;
         if (b) {
           if (!overlaps(x, y, b)) phaseThrough.delete(uid);
           continue;
         }
-        const ce = clonedEnemies.find(e => e.uid === uid);
-        if (!ce || !ce.alive || Math.hypot(x - ce.x, y - ce.y) >= R + ce.r) {
-          phaseThrough.delete(uid);
-        }
+        const ce = enemyByUid ? enemyByUid.get(uid) : null;
+        if (!ce || !ce.alive) { phaseThrough.delete(uid); continue; }
+        const ddx = x - ce.x, ddy = y - ce.y, minD = R + ce.r;
+        if (ddx * ddx + ddy * ddy >= minD * minD) phaseThrough.delete(uid);
       }
     }
-    if (!hit) {
-      for (const b of solid) {
+    if (!hit && y + R >= solidMinY && y - R <= solidMaxY) {
+      for (let si = 0; si < solid.length; si++) {
+        const b = solid[si];
         const st = clone.get(b.uid);
         if (!st || !st.alive) continue;
         if (!overlaps(x, y, b)) continue;
@@ -1832,7 +2035,7 @@ export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null,
         if (dx * dx + dy * dy >= minD * minD) continue;
         if (isEnemyPhasedOff(ce, t)) continue;
         if (phaseThrough.has(ce.uid)) continue;
-        if (pierceLimit > 0 && !pierced.has(ce.uid) && pierced.size < pierceLimit) {
+        if (pierceLimit > 0 && !pierced.has(ce.uid) && pierced.size < pierceLimit && !(ce.shield > 0)) {
           pierced.add(ce.uid);
           phaseThrough.add(ce.uid);
           if (info && !info.firstHit) {

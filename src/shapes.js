@@ -190,10 +190,25 @@ function compileShape(def) {
     const tx = dx / len;
     const ty = dy / len;
     // Clockwise polyline in y-down screen coordinates -> inward normal is (-ty, tx).
-    segments.push({ x1, y1, x2, y2, dx, dy, len, tx, ty, nx: -ty, ny: tx });
+    segments.push({
+      x1, y1, x2, y2, dx, dy, len, tx, ty, nx: -ty, ny: tx,
+      minX: Math.min(x1, x2), maxX: Math.max(x1, x2),
+      minY: Math.min(y1, y2), maxY: Math.max(y1, y2),
+    });
   }
   const drainLeft = pts[0][0];
   const drainRight = pts[pts.length - 1][0];
+  let safeMinX = 0, safeMaxX = FIELD_W, safeMinY = 0;
+  for (const s of segments) {
+    if (s.maxX < FIELD_W * 0.45 && s.minY > 0) safeMinX = Math.max(safeMinX, s.maxX);
+    else if (s.minX > FIELD_W * 0.55 && s.minY > 0) safeMaxX = Math.min(safeMaxX, s.minX);
+    else safeMinY = Math.max(safeMinY, s.maxY);
+  }
+  const hasSafeBox =
+    safeMaxX - safeMinX > 60 &&
+    FIELD_H - safeMinY > 100 &&
+    pointInArena({ points: pts }, (safeMinX + safeMaxX) / 2, (safeMinY + FIELD_H) / 2) &&
+    segments.every((s) => !segmentIntersectsRect(s, safeMinX + 0.5, safeMinY + 0.5, safeMaxX - 0.5, FIELD_H - 0.5));
   return {
     id: def.id,
     name: def.name,
@@ -202,7 +217,21 @@ function compileShape(def) {
     segments,
     drainLeft,
     drainRight,
+    safeMinX,
+    safeMaxX,
+    safeMinY,
+    hasSafeBox,
   };
+}
+
+export function isInsideSafeArena(arena, x, y, R = 9) {
+  return Boolean(
+    arena?.hasSafeBox &&
+    x - R > arena.safeMinX &&
+    x + R < arena.safeMaxX &&
+    y - R > arena.safeMinY &&
+    y <= FIELD_H,
+  );
 }
 
 const COMPILED_CACHE = new Map();
@@ -321,6 +350,7 @@ export function shapeFitsLevel(shapeOrId, level) {
 
 // Push any spawned or teleported point inward past violated walls.
 export function clampInsideArena(arena, x, y, R = 9) {
+  if (isInsideSafeArena(arena, x, y, R + 0.5)) return { x, y };
   let px = Math.max(R, Math.min(FIELD_W - R, x));
   let py = Math.max(R, Math.min(FIELD_H + 40, y));
   for (let iter = 0; iter < 4; iter++) {
@@ -374,8 +404,19 @@ export function clampInsideArena(arena, x, y, R = 9) {
 // Resolve circle-vs-polygon-wall collisions for a moving ball state { x, y, vx, vy }.
 // Runs up to 3 iterations to cleanly handle concave corners.
 export function resolveArenaWalls(arena, state, prevX, prevY, R) {
+  const pad = R + 1;
+  if (
+    arena.hasSafeBox &&
+    state.x - pad > arena.safeMinX && state.x + pad < arena.safeMaxX &&
+    state.y - pad > arena.safeMinY && state.y <= FIELD_H &&
+    prevX - pad > arena.safeMinX && prevX + pad < arena.safeMaxX &&
+    prevY - pad > arena.safeMinY && prevY <= FIELD_H
+  ) {
+    return { hit: false };
+  }
   let hit = false;
   const segs = arena.segments;
+  const rSq = R * R;
 
   for (let iter = 0; iter < 3; iter++) {
     let bestPen = 0;
@@ -384,6 +425,12 @@ export function resolveArenaWalls(arena, state, prevX, prevY, R) {
 
     for (let i = 0; i < segs.length; i++) {
       const seg = segs[i];
+      if (
+        (state.x + pad < seg.minX && prevX + pad < seg.minX) ||
+        (state.x - pad > seg.maxX && prevX - pad > seg.maxX) ||
+        (state.y + pad < seg.minY && prevY + pad < seg.minY) ||
+        (state.y - pad > seg.maxY && prevY - pad > seg.maxY)
+      ) continue;
       const vx = state.x - seg.x1;
       const vy = state.y - seg.y1;
       const prevSd = (prevX - seg.x1) * seg.nx + (prevY - seg.y1) * seg.ny;
@@ -430,8 +477,9 @@ export function resolveArenaWalls(arena, state, prevX, prevY, R) {
         const ey = proj <= 0 ? seg.y1 : seg.y2;
         const dx = state.x - ex;
         const dy = state.y - ey;
-        const d = Math.hypot(dx, dy);
-        if (d < R && d > 1e-6) {
+        const dSq = dx * dx + dy * dy;
+        if (dSq < rSq && dSq > 1e-12) {
+          const d = Math.sqrt(dSq);
           const pen = R - d;
           if (pen > bestPen) {
             bestPen = pen;
