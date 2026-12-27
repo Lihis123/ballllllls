@@ -13,7 +13,7 @@ import {
   ParticlePool,
   trailEmitChance,
 } from '../src/render/particles.js';
-import { computeLauncherQueue } from '../src/render/launcher.js';
+import { computeLauncherQueue, DOCK_BOTTOM_Y } from '../src/render/launcher.js';
 import {
   isTargetBlock,
   computeTargetPulseState,
@@ -149,6 +149,7 @@ test('computeLauncherQueue: chambers first ball, keeps exact order in safe dock 
   for (const s of rest.dockSlots) {
     assert.ok(Math.abs(s.x) <= 125, `slot x=${s.x} within ±125`);
     assert.ok(s.y >= 44 && s.y <= 62, `slot y=${s.y} within [44, 62]`);
+    assert.ok(s.y + s.r + 1.5 < DOCK_BOTTOM_Y, `slot bottom ${s.y + s.r + 1.5} must stay above ${DOCK_BOTTOM_Y}`);
     const worldX = SHOOTER.x + s.x;
     for (const sh of SHAPES) {
       const drainLeft = sh.points[0][0];

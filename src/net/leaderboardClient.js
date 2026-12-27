@@ -67,7 +67,7 @@ function clearPending(board) {
   }
 }
 
-export async function fetchLeaderboard(board, { limit = 50, serverUrl } = {}) {
+export async function fetchLeaderboard(board, { limit = 50, serverUrl, signal } = {}) {
   const key = normalizeBoardKey(board) || 'endless';
   const base = (serverUrl || resolveRaceServerUrl()).replace(/\/+$/, '');
   const playerId = getLocalPlayerId();
@@ -79,6 +79,7 @@ export async function fetchLeaderboard(board, { limit = 50, serverUrl } = {}) {
   const res = await fetch(`${base}/api/leaderboard?${params.toString()}`, {
     method: 'GET',
     headers: { Accept: 'application/json' },
+    signal,
   });
   if (!res.ok) {
     let message = `Could not load leaderboard (HTTP ${res.status}).`;

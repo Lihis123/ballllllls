@@ -38,7 +38,7 @@ export function computeLauncherQueue(spawnQueue, dockSlide = 0) {
     const lane = Math.floor(i / 2);    // 0..3 (inner -> outer)
     const baseAbsX = DOCK_LANES_X[lane];
     const x = side * (baseAbsX + ease * DOCK_LANE_STEP);
-    const baseY = 53 + lane * 1.2;
+    const baseY = 50 + lane * 1.0;
     const y = baseY + ease * 1.1;
     dockSlots.push({
       typeId,
@@ -214,7 +214,7 @@ function drawStaticDockGeometry(c) {
   // Left & right recessed magnetic feed troughs
   for (const side of [-1, 1]) {
     const tx = side < 0 ? -122 : 48;
-    rr(c, tx, 49, 74, 15, 6);
+    rr(c, tx, 45, 74, 15, 6);
     c.fillStyle = 'rgba(7, 5, 20, 0.82)';
     c.fill();
     c.strokeStyle = 'rgba(92, 225, 255, 0.22)';
@@ -324,9 +324,9 @@ export function drawSingularityLauncher(c, state = {}) {
   c.strokeStyle = `rgba(92, 225, 255, ${(0.28 + 0.35 * pulse).toFixed(3)})`;
   c.lineWidth = 2;
   c.beginPath();
-  c.moveTo(-48, 56);
+  c.moveTo(-48, 52);
   c.lineTo(-18, 44);
-  c.moveTo(48, 56);
+  c.moveTo(48, 52);
   c.lineTo(18, 44);
   c.stroke();
 
@@ -361,7 +361,7 @@ export function drawSingularityLauncher(c, state = {}) {
     const txt = `+${totalQ - 9}`;
     c.font = '800 10px system-ui, sans-serif';
     const tw = Math.ceil(c.measureText(txt).width + 10);
-    rr(c, -tw / 2, 50, tw, 14, 7);
+    rr(c, -tw / 2, 43, tw, 15, 7.5);
     c.fillStyle = 'rgba(8, 5, 24, 0.9)';
     c.fill();
     c.strokeStyle = 'rgba(92, 225, 255, 0.65)';
@@ -370,7 +370,7 @@ export function drawSingularityLauncher(c, state = {}) {
     c.fillStyle = '#e8f8ff';
     c.textAlign = 'center';
     c.textBaseline = 'middle';
-    c.fillText(txt, 0, 57.5);
+    c.fillText(txt, 0, 50.5);
     c.textBaseline = 'alphabetic';
   }
 

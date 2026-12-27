@@ -652,7 +652,9 @@ function modeHudSuffix() {
   const gm = activeGameMode();
   if (gm === 'gauntlet') {
     const lives = mode === 'race' ? (mpModeState?.lives ?? 3) : (soloSession?.lives ?? GAUNTLET_LIVES);
-    return ` · ♥ ${lives} ${lives === 1 ? 'life' : 'lives'}`;
+    const idx = mode === 'race' ? raceStageIndex : (soloSession?.stageIndex ?? 0);
+    const n = mode === 'race' ? raceStageTotal() : (soloSession?.levelIds?.length || 0);
+    return ` · ♥ ${lives} ${lives === 1 ? 'life' : 'lives'}` + (n ? ` · Board ${idx + 1}/${n}` : '');
   }
   if (gm === 'score-rush') {
     const total = mode === 'race' ? (mpModeState?.score ?? 0) : (soloSession?.score ?? 0);
@@ -677,7 +679,9 @@ function refreshModeHud() {
   let danger = false;
   if (gm === 'gauntlet') {
     const lives = mode === 'race' ? (mpModeState?.lives ?? 3) : (soloSession?.lives ?? GAUNTLET_LIVES);
-    txt = `♥ ${lives}`;
+    const idx = mode === 'race' ? raceStageIndex : (soloSession?.stageIndex ?? 0);
+    const n = mode === 'race' ? raceStageTotal() : (soloSession?.levelIds?.length || 0);
+    txt = n ? `♥ ${lives} · ${idx + 1}/${n}` : `♥ ${lives}`;
     danger = lives <= 1;
   } else if (gm === 'score-rush') {
     const idx = mode === 'race' ? raceStageIndex : (soloSession?.stageIndex ?? 0);
@@ -714,8 +718,8 @@ function resetSim(level, announce = false) {
   previewCache.key = ''; bgDirty = true; pauseFrameRendered = false; introDone = false;
   levelStartAt = performance.now();
   if (announce) {
-    floatFx(FIELD_W / 2, 402, (level.name || '').toUpperCase(), '#ffffff', 30);
-    floatFx(FIELD_W / 2, 442, `ONE BURST · ${sim.pending} BALLS · ${sim.burstCost}/${sim.burstBudget} PTS`, '#5ce1ff', 17);
+    floatFx(FIELD_W / 2, 665, (level.name || '').toUpperCase(), '#ffffff', 30);
+    floatFx(FIELD_W / 2, 705, `ONE BURST · ${sim.pending} BALL${sim.pending === 1 ? '' : 'S'} · ${sim.burstCost}/${sim.burstBudget} PTS`, '#5ce1ff', 17);
   } else {
     introDone = true;
   }
@@ -753,12 +757,20 @@ function startLevel(level, m = 'campaign') {
   }
   $('hud-sub').textContent = (level.sub || '') + modeHudSuffix();
 }
+function syncFpsHudVisibility() {
+  const el = $('fps-hud');
+  if (!el) return;
+  const show = screen === 'game' && Boolean(settings.showFps || fpsOverride);
+  el.classList.toggle('hidden', !show);
+  if (!show) el.textContent = '';
+}
 function showGameUI(on) {
   $('hud').classList.toggle('hidden', !on);
   $('controls').classList.toggle('hidden', !on || spectating);
   $('loadout').classList.toggle('hidden', !on);
   $('race-bar').classList.toggle('hidden', !(on && mode === 'race' && raceRoom));
   if (!on || spectating) $('aim-banner').classList.add('hidden');
+  syncFpsHudVisibility();
   resize(); // stage size just changed — refit the field in the same frame
 }
 function syncMenuVideo() {
@@ -774,14 +786,29 @@ function syncMenuVideo() {
   }
 }
 reducedMotionQuery?.addEventListener?.('change', syncMenuVideo);
+const OVERLAY_SCREEN_IDS = ['screen-menu', 'screen-modes', 'screen-forge', 'screen-levels', 'screen-how', 'screen-blocks', 'screen-pause', 'screen-settings', 'screen-result'];
+function syncBackgroundInert() {
+  const overlayOpen = OVERLAY_SCREEN_IDS.some(id => !$(id)?.classList.contains('hidden'));
+  for (const id of ['hud', 'stage', 'loadout', 'controls']) {
+    const el = $(id);
+    if (el) el.inert = overlayOpen;
+  }
+}
 function hideScreens() {
-  for (const id of ['screen-menu', 'screen-modes', 'screen-forge', 'screen-levels', 'screen-how', 'screen-blocks', 'screen-pause', 'screen-settings', 'screen-result'])
-    $(id).classList.add('hidden');
+  for (const id of OVERLAY_SCREEN_IDS) $(id).classList.add('hidden');
+  syncBackgroundInert();
   syncMenuVideo();
 }
 function openScreen(id) {
   hideScreens();
-  if (id) $(id).classList.remove('hidden');
+  if (id) {
+    const el = $(id);
+    el.classList.remove('hidden');
+    if (['screen-levels', 'screen-how', 'screen-blocks', 'screen-modes'].includes(id) && !el.contains(document.activeElement)) {
+      el.querySelector('.close-btn')?.focus();
+    }
+  }
+  syncBackgroundInert();
   syncMenuVideo();
 }
 
@@ -1033,11 +1060,34 @@ function retryCurrentLevel() {
   }
 }
 $('btn-retry').addEventListener('click', retryCurrentLevel);
+function isEditableTarget(el) {
+  if (!el) return false;
+  if (el.isContentEditable) return true;
+  const tag = el.tagName;
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') {
+    const type = (el.type || 'text').toLowerCase();
+    return !['range', 'checkbox', 'radio', 'button', 'submit', 'reset'].includes(type);
+  }
+  return false;
+}
 window.addEventListener('keydown', e => {
-  const tag = document.activeElement?.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
   if ($('dialog-race-lobby').open || $('dialog-race-finish').open || $('dialog-qr').open || $('dialog-leaderboard')?.open) return;
-  if (screen === 'forge') return;
+  if (e.code === 'Escape') {
+    if (spectating) { e.preventDefault(); exitSpectate(); return; }
+    if (!$('screen-settings').classList.contains('hidden')) { e.preventDefault(); closeSettings(); return; }
+    if (!$('screen-pause').classList.contains('hidden')) { e.preventDefault(); resumeGame(); return; }
+    if (screen === 'forge') {
+      if (!forgeIsMultiplayer) { e.preventDefault(); gotoMenu(); }
+      return;
+    }
+    const subOpen = ['screen-levels', 'screen-how', 'screen-blocks', 'screen-modes']
+      .some(id => !$(id).classList.contains('hidden'));
+    if (subOpen) { e.preventDefault(); gotoMenu(); return; }
+    if (screen === 'game' && $('screen-result').classList.contains('hidden')) { e.preventDefault(); pauseGame(); return; }
+    return;
+  }
+  if (screen === 'forge' || isEditableTarget(document.activeElement)) return;
   if (!$('screen-result').classList.contains('hidden')) {
     if (e.code === 'Space' || e.code === 'Enter') {
       e.preventDefault();
@@ -1046,21 +1096,17 @@ window.addEventListener('keydown', e => {
     }
     return;
   }
-  if (e.code === 'Space') { e.preventDefault(); if (screen === 'game') launchSim(); }
-  else if (e.code === 'ArrowLeft') { e.preventDefault(); setAim(aimAngle - (e.shiftKey ? 5 : 1)); }
-  else if (e.code === 'ArrowRight') { e.preventDefault(); setAim(aimAngle + (e.shiftKey ? 5 : 1)); }
-  else if (e.code === 'KeyR' && screen === 'game') retryCurrentLevel();
-  else if (e.code === 'Escape') {
-    if (spectating) { exitSpectate(); return; }
-    if (!$('screen-settings').classList.contains('hidden')) { closeSettings(); return; }
-    if (!$('screen-pause').classList.contains('hidden')) { resumeGame(); return; }
-    if (screen === 'menu') {
-      const subOpen = ['screen-levels', 'screen-how', 'screen-blocks', 'screen-modes']
-        .some(id => !$(id).classList.contains('hidden'));
-      if (subOpen) gotoMenu();
-      return;
+  if (e.code === 'Space') {
+    if (screen === 'game' && document.activeElement?.tagName !== 'BUTTON') {
+      e.preventDefault();
+      launchSim();
     }
-    if (screen === 'game') pauseGame();
+  } else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
+    if (document.activeElement === $('aim-slider') || document.activeElement?.closest?.('[role="tablist"]')) return;
+    e.preventDefault();
+    setAim(aimAngle + (e.code === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? 5 : 1));
+  } else if (e.code === 'KeyR' && screen === 'game') {
+    retryCurrentLevel();
   }
 });
 
@@ -1073,7 +1119,7 @@ function refreshMenuProgress() {
   $('btn-sound').textContent = settings.sound ? '♪' : '✕';
   $('btn-sound').classList.toggle('off', !settings.sound);
   $('btn-speed').textContent = `${SPEEDS[settings.speedIdx]}×`;
-  $('fps-hud').classList.toggle('hidden', !(settings.showFps || fpsOverride));
+  syncFpsHudVisibility();
 }
 function leaveToMenuOrEditor() {
   if (provingForge) openForgeEditor();
@@ -1086,6 +1132,7 @@ function gotoMenu() {
   showGameUI(false); openScreen('screen-menu');
   resetSim(LEVELS[Math.min(progress.unlocked - 1, LEVELS.length - 1)] || LEVELS[0]);
   refreshMenuProgress();
+  syncFpsHudVisibility();
 }
 function leaveRoomIfIdleInLobby() {
   if (raceRoom && raceRoom.status === 'LOBBY') {
@@ -1176,7 +1223,7 @@ function syncSettingsUI() {
   if (soundEl) soundEl.checked = Boolean(settings.sound);
   const fpsEl = $('opt-showfps');
   if (fpsEl) fpsEl.checked = Boolean(settings.showFps);
-  $('fps-hud').classList.toggle('hidden', !(settings.showFps || fpsOverride));
+  syncFpsHudVisibility();
 }
 function applyGraphicsChange() {
   saveSettings();
@@ -1196,6 +1243,7 @@ function openSettings(from = 'menu') {
   syncSettingsUI();
   drawSettingsPreview();
   openScreen('screen-settings');
+  $('btn-settings-close')?.focus();
 }
 function closeSettings() {
   if (settingsReturnTo === 'pause' && screen === 'game') openScreen('screen-pause');
@@ -1250,6 +1298,7 @@ function pauseGame() {
   pausePanel.querySelector('.logo').textContent = provingForge ? 'PROVING BOARD' : mode === 'race' ? 'RACE MENU (CLOCK LIVE)' : 'PAUSED';
   $('btn-quit').textContent = provingForge ? 'BACK TO FORGE' : mode === 'race' ? 'LEAVE RACE ROOM' : 'QUIT TO MENU';
   openScreen('screen-pause');
+  $('btn-resume')?.focus();
 }
 function resumeGame() { paused = false; pauseFrameRendered = false; hideScreens(); }
 document.addEventListener('visibilitychange', () => {
@@ -1374,6 +1423,21 @@ function updateResultProgress(win) {
   label.textContent = `${pct}% cleared · ${rem} block${rem === 1 ? '' : 's'} left`;
   wrap.classList.remove('hidden');
 }
+function setResultScore(scoreText, bestCombo = 0) {
+  const el = $('result-score');
+  if (!el) return;
+  const main = document.createElement('span');
+  main.className = 'result-score-main';
+  main.textContent = scoreText;
+  if (bestCombo > 1) {
+    const combo = document.createElement('span');
+    combo.className = 'result-score-combo';
+    combo.textContent = `Best combo ×${bestCombo}`;
+    el.replaceChildren(main, combo);
+  } else {
+    el.replaceChildren(main);
+  }
+}
 function showModeResult(gm, win) {
   resultShown = true;
   resetResultLeaderboardUI();
@@ -1406,7 +1470,8 @@ function showModeResult(gm, win) {
   const btnNext = $('btn-next'), btnRetry = $('btn-result-retry');
   btnNext.classList.add('hidden'); btnRetry.classList.add('hidden');
   $('btn-result-spectate').classList.add('hidden');
-  $('btn-result-menu').textContent = isProving ? 'FORGE EDITOR' : isMP ? 'LEAVE ROOM' : 'MENU';
+  $('btn-result-menu').classList.remove('hidden');
+  $('btn-result-menu').textContent = isProving ? 'EDIT BOARD' : isMP ? 'LEAVE ROOM' : 'MENU';
 
   const totalMP = raceStageTotal();
   const finalMP = gm !== 'endless-duel' && isMP && raceStageIndex + 1 >= totalMP;
@@ -1426,7 +1491,8 @@ function showModeResult(gm, win) {
       title.textContent = 'BOARD PROVEN!';
       starsEl.innerHTML = '★';
       $('result-text').textContent = 'Your own burst flattened it — so it is fairly beatable. Back to the Forge to submit it.';
-      showNext('BACK TO FORGE ›', () => openForgeEditor());
+      $('btn-result-menu').classList.add('hidden');
+      showNext('BACK TO FORGE\u00A0›', () => openForgeEditor());
       AudioSys.winSnd();
       burstFx(FIELD_W / 2, 300, '#ffd23f', 36, 360, 0.9, 5);
     } else {
@@ -1438,7 +1504,7 @@ function showModeResult(gm, win) {
       btnRetry.classList.remove('hidden');
       AudioSys.failSnd();
     }
-    $('result-score').textContent = `${sim.score.toLocaleString()} pts`;
+    setResultScore(`${sim.score.toLocaleString()} pts`);
     openScreen('screen-result');
     if (win) $('btn-next').focus(); else $('btn-result-retry').focus();
     return;
@@ -1455,7 +1521,7 @@ function showModeResult(gm, win) {
       : `${rem} block${rem === 1 ? '' : 's'} survived, but partial destruction still counts: +${stageScore.toLocaleString()} pts.`)
       + ` Running total ${runningTotal.toLocaleString()} · Board ${idx + 1}/${total}.`
       + (isFinal ? (isMP ? ' Waiting for final standings…' : ' Run complete — start a new one from the modes menu!') : '');
-    if (!isFinal) advanceNext('NEXT BOARD ›');
+    if (!isFinal) advanceNext('NEXT BOARD\u00A0›');
     if (!isMP && isFinal && soloSession) {
       submitOnlineScore('score-rush', { score: soloSession.score, clears: soloSession.clears });
     }
@@ -1474,7 +1540,7 @@ function showModeResult(gm, win) {
       starsEl.innerHTML = '★'.repeat(Math.max(1, computeStars()));
       $('result-text').textContent = `Cleared with ♥ ${livesNow} ${livesNow === 1 ? 'life' : 'lives'} left · +${stageScore.toLocaleString()} pts. Board ${idx + 1}/${total}.`
         + (isFinal ? (isMP ? ' Waiting for final standings…' : ' Ladder complete — on to the modes menu!') : '');
-      if (!isFinal) advanceNext('NEXT BOARD ›');
+      if (!isFinal) advanceNext('NEXT BOARD\u00A0›');
       if (!isMP && isFinal && soloSession) {
         submitOnlineScore('gauntlet', { clears: soloSession.clears, score: soloSession.score });
       }
@@ -1496,10 +1562,11 @@ function showModeResult(gm, win) {
   } else if (gm === 'target-hunt') {
     const isFinal = finalMP || (!isMP && soloSession.stageIndex + 1 >= soloSession.levelIds.length);
     if (win) {
+      const bursts = isMP ? raceStageAttempts : 1;
       title.textContent = isFinal ? 'ALL TARGETS DOWN!' : 'TARGET DESTROYED!';
       starsEl.innerHTML = '★'.repeat(Math.max(1, computeStars()));
-      $('result-text').textContent = `Target down in ${isMP ? raceStageAttempts : 1} burst${isMP && raceStageAttempts === 1 ? '' : 's'} · +${sim.score.toLocaleString()} pts.` + (isFinal ? (isMP ? ' Waiting for final standings…' : '') : ' Next target awaited.');
-      if (!isFinal) advanceNext('NEXT TARGET ›');
+      $('result-text').textContent = `Target down in ${bursts} burst${bursts === 1 ? '' : 's'} · +${sim.score.toLocaleString()} pts.` + (isFinal ? (isMP ? ' Waiting for final standings…' : '') : ' Next target awaits.');
+      if (!isFinal) advanceNext('NEXT TARGET\u00A0›');
       if (!isMP && isFinal && soloSession) {
         submitOnlineScore('target-hunt', { clears: soloSession.clears, score: soloSession.score });
       }
@@ -1519,9 +1586,9 @@ function showModeResult(gm, win) {
       title.textContent = `DEPTH ${depthNow} CLEAR!`;
       starsEl.innerHTML = '★';
       $('result-text').textContent = `The blocks fall. Dive deeper? Total score ${runningTotal.toLocaleString()}.`;
-      if (isMP) showNext('NEXT DEPTH ›', goNextMP);
+      if (isMP) showNext('NEXT DEPTH\u00A0›', goNextMP);
       else {
-        showNext('NEXT DEPTH ›', () => { soloSession.depth += 1; loadSoloStage(); });
+        showNext('NEXT DEPTH\u00A0›', () => { soloSession.depth += 1; loadSoloStage(); });
         submitOnlineScore(dailyBoardKey(), { depth: soloSession.clears, score: soloSession.score });
       }
       AudioSys.winSnd();
@@ -1541,7 +1608,7 @@ function showModeResult(gm, win) {
       title.textContent = isFinal ? 'ALL BOARDS BROKEN!' : 'BOARD BROKEN!';
       starsEl.innerHTML = '★'.repeat(Math.max(1, computeStars()));
       $('result-text').textContent = `Broken in ${raceStageAttempts} burst${raceStageAttempts === 1 ? '' : 's'} · +${sim.score.toLocaleString()} pts (plus a speed bonus).` + (isFinal ? ' Waiting for final standings…' : '');
-      if (!isFinal) showNext('NEXT BOARD ›', goNextMP);
+      if (!isFinal) showNext('NEXT BOARD\u00A0›', goNextMP);
       AudioSys.winSnd();
     } else if (raceStageAttempts < FORGE_MAX_ATTEMPTS) {
       title.textContent = 'BOARD HOLDS…';
@@ -1555,12 +1622,12 @@ function showModeResult(gm, win) {
       title.textContent = 'BOARD DEFENDED!';
       starsEl.innerHTML = '<span class="dim-star">✕</span>';
       $('result-text').textContent = `Three bursts spent — the builder pockets the defense bonus.` + (isFinal ? ' Waiting for final standings…' : '');
-      if (!isFinal) showNext('NEXT BOARD ›', goNextMP);
+      if (!isFinal) showNext('NEXT BOARD\u00A0›', goNextMP);
       AudioSys.failSnd();
     }
   }
 
-  $('result-score').textContent = `${stageScore.toLocaleString()} pts` + (sim.bestCombo > 1 ? ` · best combo ×${sim.bestCombo}` : '');
+  setResultScore(`${stageScore.toLocaleString()} pts`, sim.bestCombo);
   refreshModeHud();
   openScreen('screen-result');
   if (isMP) updateRaceBar();
@@ -1573,6 +1640,7 @@ function showResult() {
   resultShown = true;
   resetResultLeaderboardUI();
   $('btn-result-spectate').classList.add('hidden');
+  $('btn-result-menu').classList.remove('hidden');
   const win = sim.result === 'win';
   updateResultProgress(win);
   const title = $('result-title'), starsEl = $('result-stars');
@@ -1599,7 +1667,7 @@ function showResult() {
         ? 'You cleared the final level! Waiting for final race confirmation…'
         : `Cleared Lv ${currentLevel.id} in ${raceStageAttempts + 1} burst${raceStageAttempts ? 's' : ''}. Push on!`;
       $('btn-result-retry').classList.add('hidden');
-      $('btn-next').textContent = 'NEXT STAGE ›';
+      $('btn-next').textContent = 'NEXT STAGE\u00A0›';
       $('btn-next').classList.toggle('hidden', isFinal);
       AudioSys.winSnd();
       burstFx(FIELD_W / 2, 300, '#ffd23f', 36, 360, 0.9, 5);
@@ -1618,7 +1686,7 @@ function showResult() {
       openScreen('screen-result');
       $('btn-result-retry').focus();
     }
-    $('result-score').textContent = `${sim.score.toLocaleString()} pts`;
+    setResultScore(`${sim.score.toLocaleString()} pts`);
     return;
   }
   $('btn-result-menu').textContent = 'MENU';
@@ -1629,8 +1697,8 @@ function showResult() {
     $('result-text').textContent = win
       ? `The blocks fall. Dive deeper? Total score ${bankedScore.toLocaleString()}.`
       : `Endless run over at depth ${endlessDepth}. Total score ${bankedScore.toLocaleString()} — start a new run from the menu.`;
-    $('result-score').textContent = `+${sim.score.toLocaleString()}`;
-    $('btn-next').textContent = win ? 'NEXT DEPTH ›' : 'NEW RUN ↻';
+    setResultScore(`+${sim.score.toLocaleString()}`);
+    $('btn-next').textContent = win ? 'NEXT DEPTH\u00A0›' : 'NEW RUN ↻';
     endlessNextAction = () => {
       if (win) { endlessDepth++; const seed = (currentLevel._seed || 1) + 1; const lvl = generateEndless(seed, endlessDepth); lvl._endless = true; lvl._seed = seed; startLevel(lvl, 'endless'); }
       else { const seed = (Date.now() % 100000) + 1; const lvl = generateEndless(seed, 1); lvl._endless = true; lvl._seed = seed; endlessDepth = 1; bankedScore = 0; startLevel(lvl, 'endless'); }
@@ -1661,7 +1729,7 @@ function showResult() {
     $('result-text').textContent = stars === 3
       ? 'Flawless burst — balls to spare. Beautifully aimed.'
       : 'Every block destroyed in a single burst. The pattern held.';
-    $('btn-next').textContent = currentLevel.id >= LEVELS.length ? 'PLAY AGAIN' : 'NEXT LEVEL ›';
+    $('btn-next').textContent = currentLevel.id >= LEVELS.length ? 'PLAY AGAIN' : 'NEXT LEVEL\u00A0›';
     $('btn-next').classList.toggle('hidden', currentLevel.id >= LEVELS.length);
     AudioSys.winSnd();
     // confetti
@@ -1676,7 +1744,7 @@ function showResult() {
     $('btn-next').classList.add('hidden');
     AudioSys.failSnd();
   }
-  $('result-score').textContent = `${sim.score.toLocaleString()} pts` + (sim.bestCombo > 1 ? ` · best combo ×${sim.bestCombo}` : '');
+  setResultScore(`${sim.score.toLocaleString()} pts`, sim.bestCombo);
   openScreen('screen-result');
   refreshMenuProgress();
 }
@@ -1699,6 +1767,7 @@ function buildLevelGrid(chapter = activeLevelChapter) {
   });
   const grid = $('level-grid');
   grid.replaceChildren();
+  $('screen-levels')?.querySelector('.panel')?.scrollTo?.(0, 0);
   let currentBtn = null;
   for (const l of LEVELS) {
     if (!chapterMatches(l.id, activeLevelChapter)) continue;
@@ -1936,6 +2005,7 @@ function render(nowMs) {
   if (!sim) { ctx.restore(); lastRenderDurMs = performance.now() - renderStart; return; }
 
   // aim preview (memoized — only re-simulates when angle/ballType/arena/blocks change)
+  let pendingFirstHit = null;
   if (sim.phase === 'aim' && screen === 'game' && !paused) {
     const PREVIEW_MAX_BOUNCES = 4;
     const PREVIEW_MAX_DIST = 1100;
@@ -2023,28 +2093,8 @@ function render(nowMs) {
       }
 
       if (info.firstHit && info.firstHitPoint && (info.firstHitDist == null || info.firstHitDist <= PREVIEW_MAX_DIST)) {
-        const fp = info.firstHitPoint, fh = info.firstHit;
-        const firstHitIsTarget = isTargetBlock(sim.targetGids, fh);
         const retAlpha = info.firstHitDist != null ? clamp(alphaAt(info.firstHitDist) * 1.3, 0.25, 1) : 1;
-        ctx.save();
-        ctx.globalAlpha = retAlpha;
-        const pr = 13 + Math.sin(t * 6) * 2.5;
-        ctx.strokeStyle = firstHitIsTarget ? '#ffe566' : '#ffd23f'; ctx.lineWidth = 3;
-        ctx.beginPath(); ctx.arc(fp.x, fp.y, pr, 0, Math.PI * 2); ctx.stroke();
-        ctx.strokeStyle = firstHitIsTarget ? '#ff5478' : '#ffd23f';
-        ctx.beginPath(); ctx.arc(fp.x, fp.y, pr + 7, t * 2, t * 2 + 1.9); ctx.stroke();
-        const label = `${firstHitIsTarget ? 'TARGET · ' : ''}${fh.def.name}${fh.def.utility ? '' : ` · HP ${Math.max(0, Math.ceil(fh.hp))}${fh.shield ? ` +S${fh.shield}` : ''}`}`;
-        ctx.font = '800 15px system-ui';
-        const tw = ctx.measureText(label).width + 20;
-        const chipX = clamp(fp.x - tw / 2, 8, FIELD_W - tw - 8);
-        const chipY = clamp(fp.y - 52, 6, FIELD_H - 40);
-        rr(ctx, chipX, chipY, tw, 30, 10);
-        ctx.fillStyle = 'rgba(8,4,24,0.85)'; ctx.fill();
-        ctx.strokeStyle = firstHitIsTarget ? '#ff5478' : '#ffd23f'; ctx.lineWidth = 2; ctx.stroke();
-        ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(label, chipX + tw / 2, chipY + 16);
-        ctx.textBaseline = 'alphabetic';
-        ctx.restore();
+        pendingFirstHit = { fp: info.firstHitPoint, fh: info.firstHit, retAlpha };
       }
       ctx.restore();
     }
@@ -2112,6 +2162,31 @@ function render(nowMs) {
   }
   if (_visibleTargets.length > 0) {
     drawTargetOverlay(ctx, _visibleTargets, t, { isV2: skin.id === 'v2', lowQuality, reducedMotion });
+  }
+
+  // First-hit reticle & tooltip chip drawn ABOVE blocks so it is never occluded
+  if (pendingFirstHit) {
+    const { fp, fh, retAlpha } = pendingFirstHit;
+    const firstHitIsTarget = isTargetBlock(sim.targetGids, fh);
+    ctx.save();
+    ctx.globalAlpha = retAlpha;
+    const pr = 13 + Math.sin(t * 6) * 2.5;
+    ctx.strokeStyle = firstHitIsTarget ? '#ffe566' : '#ffd23f'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(fp.x, fp.y, pr, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = firstHitIsTarget ? '#ff5478' : '#ffd23f';
+    ctx.beginPath(); ctx.arc(fp.x, fp.y, pr + 7, t * 2, t * 2 + 1.9); ctx.stroke();
+    const label = `${firstHitIsTarget ? 'TARGET · ' : ''}${fh.def.name}${fh.def.utility ? '' : ` · HP ${Math.max(0, Math.ceil(fh.hp))}${fh.shield ? ` +S${fh.shield}` : ''}`}`;
+    ctx.font = '800 15px system-ui';
+    const tw = ctx.measureText(label).width + 20;
+    const chipX = clamp(fp.x - tw / 2, 8, FIELD_W - tw - 8);
+    const chipY = clamp(fp.y - 52, 6, FIELD_H - 40);
+    rr(ctx, chipX, chipY, tw, 30, 10);
+    ctx.fillStyle = 'rgba(8,4,24,0.88)'; ctx.fill();
+    ctx.strokeStyle = firstHitIsTarget ? '#ff5478' : '#ffd23f'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(label, chipX + tw / 2, chipY + 16);
+    ctx.textBaseline = 'alphabetic';
+    ctx.restore();
   }
 
   // zap lines (2-pass stroke, zero shadowBlur)
@@ -2285,21 +2360,31 @@ function updateHUD() {
   setClass('hud-blocks:low', blocksStat, 'is-low', sim.phase === 'firing' && remBlocks >= 1 && remBlocks <= 3);
   const ballsLeft = sim.phase === 'aim' ? sim.pending : sim.pending + sim.balls.length;
   setText('hud-balls', String(ballsLeft));
-  setText('hud-score', sim.score.toLocaleString());
+  const hudScore = sim.phase === 'done' ? scoreForStage(sim.score, sim.result === 'win', activeGameMode()) : sim.score;
+  setText('hud-score', hudScore.toLocaleString());
   const comboEl = $('combo');
   const showCombo = sim.combo > 1 && sim.phase === 'firing';
   setClass('combo:hidden', comboEl, 'hidden', !showCombo);
   if (showCombo) setText('combo', `COMBO ×${sim.combo}`);
   setClass('aim-banner:hidden', $('aim-banner'), 'hidden', spectating || !(screen === 'game' && sim.phase === 'aim' && !paused));
   setDisabled('btn-launch:disabled', $('btn-launch'), spectating || sim.phase !== 'aim');
-  const isLocked = spectating || !!lockedAllocationFor(currentLevel);
+  const modeLocked = !!lockedAllocationFor(currentLevel);
+  const isLocked = spectating || modeLocked;
   setClass('loadout:locked', $('loadout'), 'locked', spectating || sim.phase !== 'aim');
-  setClass('loadout:mode-locked', $('loadout'), 'mode-locked', !!lockedAllocationFor(currentLevel));
+  setClass('loadout:mode-locked', $('loadout'), 'mode-locked', modeLocked);
   setText(
     'loadout-budget',
     isLocked
-      ? `${sim.burstCost}/${sim.burstBudget}pt · ${sim.pending} balls`
-      : `${uiSelectedTypes.length}/${MAX_LOADOUT_TYPES} · ${sim.burstCost}/${sim.burstBudget}pt · ${sim.pending} balls`
+      ? `${sim.burstCost}/${sim.burstBudget}pt · ${sim.pending} ball${sim.pending === 1 ? '' : 's'}`
+      : `${uiSelectedTypes.length}/${MAX_LOADOUT_TYPES} · ${sim.burstCost}/${sim.burstBudget}pt · ${sim.pending} ball${sim.pending === 1 ? '' : 's'}`
+  );
+  setText(
+    'loadout-hint',
+    spectating
+      ? 'Live spectator view'
+      : modeLocked
+        ? 'Preset locked for this Gauntlet'
+        : 'Pick up to 3 · auto-mixes 1→2→3'
   );
 }
 
@@ -2551,6 +2636,8 @@ function openForgeEditor({ multiplayer = null } = {}) {
   showGameUI(false);
   hideScreens();
   $('screen-forge').classList.remove('hidden');
+  syncBackgroundInert();
+  syncFpsHudVisibility();
   $('btn-forge-menu').textContent = forgeIsMultiplayer ? 'LEAVE ROOM' : '✕';
   buildForgePalette();
   refreshForgeUI();
@@ -2587,11 +2674,12 @@ function refreshForgeUI() {
   if (!$('screen-forge')) return;
   const v = currentForgeVerdict();
   const obj = FORGE_OBJECTIVES[forgeObjectiveIdx % FORGE_OBJECTIVES.length];
+  const clears = soloSession?.clears || 0;
   $('forge-objective').textContent = forgeIsMultiplayer
     ? `Build a board (${FORGE_COLS}×${FORGE_ROWS}, max ${FORGE_HP_BUDGET} HP). Press TEST BOARD and beat your own board with one burst to prove it is beatable, then SUBMIT. Rival boards are swapped at race start.`
-    : `Round ${forgeObjectiveIdx + 1} — ${soloSession?.clears || 0} board(s) submitted · Best score ${forgeBestScore.toLocaleString()} · Objective: ${obj.name} — ${obj.desc}`;
+    : `Round ${forgeObjectiveIdx + 1} — ${clears} board${clears === 1 ? '' : 's'} submitted · Best score ${forgeBestScore.toLocaleString()} · Objective: ${obj.name} — ${obj.desc}`;
   $('forge-budget').textContent = v.rows
-    ? `HP ${v.hpTotal}/${FORGE_HP_BUDGET} · ${v.blockCount} blocks · Breaker burst ${v.burst} pts${forgeProven ? ' · ✓ PROVEN beatable' : ''}`
+    ? `HP ${v.hpTotal}/${FORGE_HP_BUDGET} · ${v.blockCount} block${v.blockCount === 1 ? '' : 's'} · Breaker burst ${v.burst} pts${forgeProven ? ' · ✓ PROVEN beatable' : ''}`
     : 'Invalid board shape.';
 
   const statusEl = $('forge-status');
@@ -2658,7 +2746,7 @@ function refreshForgeUI() {
   $('btn-forge-clear').disabled = forgeWaiting;
   $('btn-forge-test').disabled = forgeWaiting || !v.ok;
   $('btn-forge-submit').disabled = forgeWaiting || !v.ok || !forgeProven;
-  $('btn-forge-submit').textContent = forgeIsMultiplayer ? 'SUBMIT BOARD ▸' : 'SUBMIT & NEXT ROUND ▸';
+  $('btn-forge-submit').textContent = forgeIsMultiplayer ? 'SUBMIT BOARD\u00A0▸' : 'SUBMIT & NEXT ROUND\u00A0▸';
 }
 
 function placeForgeCell(r, c, forceVal = null) {
@@ -3664,6 +3752,8 @@ let activeLbTab = 'endless';
 let activeLbBoard = 'endless';
 let lastResultLbBoard = 'endless';
 let lbLoadSeq = 0;
+let lbFetchController = null;
+let resultShowSeq = 0;
 let campaignAutoSynced = false;
 
 function getCampaignTotals() {
@@ -3674,6 +3764,7 @@ function getCampaignTotals() {
 }
 
 function resetResultLeaderboardUI() {
+  resultShowSeq++;
   const statusEl = $('result-lb-status');
   const btnEl = $('btn-result-lb');
   if (statusEl) {
@@ -3689,11 +3780,15 @@ function resolveLbBoardKey(tabId) {
 
 async function submitOnlineScore(board, payload, { showOnResult = true } = {}) {
   lastResultLbBoard = board;
+  const seq = resultShowSeq;
   const statusEl = $('result-lb-status');
   const btnEl = $('btn-result-lb');
-  if (showOnResult && statusEl) {
-    statusEl.textContent = 'Saving to global leaderboard…';
-    statusEl.classList.remove('hidden');
+  if (showOnResult) {
+    if (statusEl) {
+      statusEl.textContent = 'Saving to global leaderboard…';
+      statusEl.classList.remove('hidden');
+    }
+    if (btnEl) btnEl.classList.remove('hidden');
   }
   try {
     const res = await submitLeaderboardScore({
@@ -3701,6 +3796,7 @@ async function submitOnlineScore(board, payload, { showOnResult = true } = {}) {
       name: settings.playerName || 'Player',
       ...payload,
     });
+    if (seq !== resultShowSeq) return res;
     if (showOnResult && statusEl) {
       if (res?.rank) {
         statusEl.textContent = res.improved
@@ -3714,6 +3810,7 @@ async function submitOnlineScore(board, payload, { showOnResult = true } = {}) {
     if (showOnResult && btnEl) btnEl.classList.remove('hidden');
     return res;
   } catch {
+    if (seq !== resultShowSeq) return null;
     if (showOnResult && statusEl) {
       statusEl.textContent = 'Offline — score queued to sync later';
       statusEl.classList.remove('hidden');
@@ -3812,10 +3909,13 @@ async function loadLeaderboardTab(tabId = activeLbTab) {
   meBanner.hidden = true;
   listEl.replaceChildren();
 
+  lbFetchController?.abort();
+  const controller = new AbortController();
+  lbFetchController = controller;
   const seq = ++lbLoadSeq;
   try {
-    let data = await fetchLeaderboard(activeLbBoard, { limit: 50 });
-    if (seq !== lbLoadSeq) return;
+    let data = await fetchLeaderboard(activeLbBoard, { limit: 50, signal: controller.signal });
+    if (seq !== lbLoadSeq || controller.signal.aborted) return;
 
     // Auto-sync existing local campaign progress once if the player isn't on the board yet.
     if (base === 'campaign' && !data.playerEntry && !campaignAutoSynced) {
@@ -3828,8 +3928,8 @@ async function loadLeaderboardTab(tabId = activeLbTab) {
             name: settings.playerName || 'Player',
             ...totals,
           });
-          data = await fetchLeaderboard(activeLbBoard, { limit: 50 });
-          if (seq !== lbLoadSeq) return;
+          data = await fetchLeaderboard(activeLbBoard, { limit: 50, signal: controller.signal });
+          if (seq !== lbLoadSeq || controller.signal.aborted) return;
         } catch {
           // Non-fatal; render the fetched leaderboard as-is.
         }
@@ -3838,9 +3938,11 @@ async function loadLeaderboardTab(tabId = activeLbTab) {
 
     renderLeaderboardRows(data);
   } catch (err) {
-    if (seq !== lbLoadSeq) return;
+    if (err?.name === 'AbortError' || seq !== lbLoadSeq) return;
     statusEl.classList.add('error');
     statusEl.textContent = err?.message || 'Could not load global highscores.';
+  } finally {
+    if (lbFetchController === controller) lbFetchController = null;
   }
 }
 
@@ -3858,9 +3960,16 @@ function openLeaderboard(boardKey = null) {
 }
 
 function closeLeaderboard() {
+  lbFetchController?.abort();
+  lbFetchController = null;
   const dialog = $('dialog-leaderboard');
   if (dialog?.open) dialog.close();
 }
+
+$('dialog-leaderboard')?.addEventListener('close', () => {
+  lbFetchController?.abort();
+  lbFetchController = null;
+});
 
 $('btn-result-lb').addEventListener('click', () => {
   AudioSys.ensure();
