@@ -549,26 +549,35 @@ test('resolveMidBurstRetry handles gauntlet, endless, score-rush, forge-duel, an
 });
 
 test('invasion mode: solo stages, roomLogic progression, and spectate validation', () => {
-  assert.deepEqual(buildSoloStages('invasion'), [201, 202, 203, 204, 205, 206, 207, 208, 209, 210]);
-  const { room, ps, started } = setupRoom('invasion', { players: 2, levelCount: 10 });
+  const stages = buildSoloStages('invasion');
+  assert.equal(stages.length, 50);
+  assert.equal(stages[0], 201);
+  assert.equal(stages[49], 250);
+  const { room, ps, started } = setupRoom('invasion', { players: 2, levelCount: 50 });
   assert.equal(started.ok, true);
-  assert.equal(room.race.levelIds.length, 10);
+  assert.equal(room.race.levelIds.length, 50);
   assert.equal(room.race.levelIds[0], 201);
-  assert.equal(room.race.levelIds[9], 210);
+  assert.equal(room.race.levelIds[49], 250);
+
+  const { room: shortRoom } = setupRoom('invasion', { players: 1, levelCount: 10 });
+  assert.equal(shortRoom.race.levelIds.length, 10);
 
   // Fail retries without advancing
   const fail = recordAttemptResult(room, ps[0].id, { stageIndex: 0, outcome: 'failed', score: 200 }, 2000);
   assert.equal(fail.advanced, false);
   assert.equal(ps[0].completedLevels, 0);
 
-  // Spectate rejects campaign ids for invasion rooms, accepts 201..210
+  // Spectate rejects campaign & out-of-range ids for invasion rooms, accepts 201..250
   assert.equal(sanitizeSpectateMessage(room, ps[0], {
     kind: 'attempt', gameMode: 'invasion', levelId: 1, loadoutQueue: ['standard'],
   }), null);
+  assert.equal(sanitizeSpectateMessage(room, ps[0], {
+    kind: 'attempt', gameMode: 'invasion', levelId: 251, loadoutQueue: ['standard'],
+  }), null);
   const okSpec = sanitizeSpectateMessage(room, ps[0], {
-    kind: 'attempt', gameMode: 'invasion', levelId: 201, loadoutQueue: ['standard'], aimAngle: 5, speed: 1,
+    kind: 'attempt', gameMode: 'invasion', levelId: 250, loadoutQueue: ['standard'], aimAngle: 5, speed: 1,
   });
-  assert.equal(okSpec?.levelId, 201);
+  assert.equal(okSpec?.levelId, 250);
 });
 
 test('validateForgeBoard rejects locked blocks without a key block', () => {

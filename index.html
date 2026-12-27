@@ -163,7 +163,7 @@
         </div>
         <div class="howto-card">
           <h3>Game modes</h3>
-          <p>From <b>GAME MODES</b> (or the multiplayer lobby): <b>Invasion</b> — new 10-level demo set featuring 5 moving alien enemy types. <b>Score Rush</b> — five boards, one burst each, partial destruction counts. <b>Gauntlet</b> — 3 lives across a ladder with a cut burst budget; the loadout is free unless the host locks it to a preset. <b>Target Hunt</b> — only the marked prize block must fall. <b>Endless Duel</b> — shared-seed descent, one fail ends it. <b>Forge Duel</b> — build a board, prove you can beat it, then break rival boards.</p>
+          <p>From <b>GAME MODES</b> (or the multiplayer lobby): <b>Invasion</b> — 50 escalating levels across 5 difficulty tiers featuring 5 moving alien enemy types. <b>Score Rush</b> — five boards, one burst each, partial destruction counts. <b>Gauntlet</b> — 3 lives across a ladder with a cut burst budget; the loadout is free unless the host locks it to a preset. <b>Target Hunt</b> — only the marked prize block must fall. <b>Endless Duel</b> — shared-seed descent, one fail ends it. <b>Forge Duel</b> — build a board, prove you can beat it, then break rival boards.</p>
         </div>
         <div class="howto-card">
           <h3>Winning notes</h3>
@@ -196,12 +196,12 @@
         <article class="mode-card mode-card-featured">
           <img class="mode-banner" src="assets/invasion-banner.png" alt="Invasion mode featuring five cosmic moving enemy types">
           <header class="mode-card-head">
-            <span class="mode-tag is-new">NEW · 10-LEVEL DEMO · 5 MOVING ENEMIES</span>
+            <span class="mode-tag is-new">NEW · 50 LEVELS · 5 MOVING ENEMIES</span>
             <h3>Invasion</h3>
           </header>
-          <p>Clear 10 brand-new sculpted arenas teeming with 5 moving alien enemy types — Void Striders, Aegis Scarabs, Rift Wraiths, Nova Jellies, and Ember Imps.</p>
+          <p>Conquer 50 escalating sculpted arenas guarded by 5 moving alien enemy types — from Scout Sector to Overlord Citadel.</p>
           <footer class="mode-card-actions">
-            <button type="button" class="big-btn primary small solo-mode-btn" data-mode="invasion">▶ PLAY DEMO</button>
+            <button type="button" class="big-btn primary small solo-mode-btn" data-mode="invasion">▶ PLAY INVASION</button>
             <button type="button" id="btn-invasion-hub" class="big-btn small">LEVELS &amp; ENEMIES</button>
           </footer>
         </article>
@@ -260,21 +260,29 @@
     </div>
   </section>
 
-  <!-- INVASION DEMO HUB -->
+  <!-- INVASION HUB -->
   <section id="screen-invasion" class="screen hidden">
     <div class="panel list-panel invasion-panel">
       <div class="panel-head">
         <div class="panel-head-title">
-          <h2>Invasion Demo</h2>
-          <span id="invasion-summary" class="panel-meta-pill">0/10 cleared · ★ 0/30</span>
+          <h2>Invasion</h2>
+          <span id="invasion-summary" class="panel-meta-pill">0/50 cleared · ★ 0/150</span>
         </div>
         <button class="icon-btn close-btn" data-close aria-label="Close Invasion hub">✕</button>
       </div>
-      <p class="panel-note">10 handcrafted arenas with 5 distinct moving enemy types. Destroy every block and every enemy in one burst!</p>
+      <p class="panel-note">50 escalating arenas across 5 difficulty tiers with 5 moving enemy types. Destroy every block and every enemy in one burst!</p>
       <div class="invasion-cta-row">
         <button id="btn-invasion-play-first" type="button" class="big-btn primary small">▶ PLAY FROM LEVEL 1</button>
       </div>
-      <h3 class="invasion-section-title">Demo Levels (1–10)</h3>
+      <h3 class="invasion-section-title">50 Levels (5 Difficulty Tiers)</h3>
+      <div id="invasion-chapters" class="chapter-tabs" role="tablist" aria-label="Invasion chapters">
+        <button type="button" role="tab" class="chapter-tab" data-range="all" aria-selected="true">All (50)</button>
+        <button type="button" role="tab" class="chapter-tab" data-range="1-10" aria-selected="false">1–10</button>
+        <button type="button" role="tab" class="chapter-tab" data-range="11-20" aria-selected="false">11–20</button>
+        <button type="button" role="tab" class="chapter-tab" data-range="21-30" aria-selected="false">21–30</button>
+        <button type="button" role="tab" class="chapter-tab" data-range="31-40" aria-selected="false">31–40</button>
+        <button type="button" role="tab" class="chapter-tab" data-range="41-50" aria-selected="false">41–50</button>
+      </div>
       <div id="invasion-level-grid" class="invasion-level-grid"></div>
       <h3 class="invasion-section-title">5 Moving Enemy Types</h3>
       <div id="invasion-enemy-codex" class="enemy-codex-grid"></div>
@@ -487,7 +495,7 @@
               <label for="race-game-mode">Game Mode</label>
               <select id="race-game-mode">
                 <option value="race" selected>Race — first to finish</option>
-                <option value="invasion">Invasion — 10-level moving enemy demo</option>
+                <option value="invasion">Invasion — 50-level moving enemy siege</option>
                 <option value="score-rush">Score Rush — highest score</option>
                 <option value="gauntlet">Gauntlet — 3 lives ladder</option>
                 <option value="target-hunt">Target Hunt — kill the target</option>

@@ -91,7 +91,7 @@ export function formatGameConfigSummary(raw = {}) {
   const gmLabel = GAME_MODE_LABELS[cfg.gameMode] || 'Race';
   if (cfg.gameMode === 'endless-duel') return `${gmLabel} · Shared seed`;
   if (cfg.gameMode === 'forge-duel') return `${gmLabel} · Build & break`;
-  if (cfg.gameMode === 'invasion') return `${gmLabel} · 10-level demo · Moving enemies`;
+  if (cfg.gameMode === 'invasion') return `${gmLabel} · ${Math.min(cfg.levelCount, 50)} levels · Moving enemies`;
 
   const courseLabel = {
     campaign: 'Campaign',

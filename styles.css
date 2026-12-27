@@ -2253,6 +2253,18 @@ button.race-player-pill { font: inherit; appearance: none; }
   color: var(--gold);
   letter-spacing: 0.08em;
 }
+.invasion-lvl-tier {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 999px;
+  color: var(--tier-color, var(--cyan));
+  border: 1px solid color-mix(in srgb, var(--tier-color, var(--cyan)) 55%, transparent);
+  background: color-mix(in srgb, var(--tier-color, var(--cyan)) 14%, transparent);
+}
+#invasion-chapters { margin-bottom: 12px; }
 
 .enemy-codex-grid {
   display: grid;

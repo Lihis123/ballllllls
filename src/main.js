@@ -3,7 +3,7 @@
 import { BLOCKS, BLOCK_MAP, FAMILIES } from './blocks.js';
 import { LEVELS, levelById, generateEndless } from './levels.js';
 import { ENEMY_TYPES, ENEMY_MAP } from './enemies.js';
-import { INVASION_LEVELS, invasionLevelById } from './invasionLevels.js';
+import { INVASION_LEVELS, INVASION_CHAPTERS, invasionLevelById } from './invasionLevels.js';
 import {
   createSimulation, launch, stepSimulation, previewTrajectory, remainingDestructible, remainingTargets, remainingEnemies,
   FIELD_W, FIELD_H, CELL, GRID_TOP, BALL_R, SHOOTER, clamp, MAX_AIM_DEG,
@@ -813,7 +813,7 @@ function startLevel(level, m = 'campaign') {
     $('hud-name').textContent = m === 'endless'
       ? `Endless · Depth ${endlessDepth}`
       : m === 'invasion'
-        ? `Invasion ${dispNum}/10 — ${level.name}`
+        ? `Invasion ${dispNum}/${INVASION_LEVELS.length} — ${level.name}`
         : label && gm !== 'race'
           ? `${label} — ${level.name}`
           : `Level ${level.id} — ${level.name}`;
@@ -1438,24 +1438,35 @@ function getInvasionTotals() {
   return { score, clears, stars };
 }
 
-function buildInvasionHub() {
+let activeInvasionChapter = 'all';
+function buildInvasionHub(chapter = activeInvasionChapter) {
+  activeInvasionChapter = chapter;
   ensureEnemyAssets(() => { bgDirty = true; });
   const totals = getInvasionTotals();
+  const totalLvls = INVASION_LEVELS.length;
   const sumEl = $('invasion-summary');
-  if (sumEl) sumEl.textContent = `${totals.clears}/10 cleared · ★ ${totals.stars}/30`;
+  if (sumEl) sumEl.textContent = `${totals.clears}/${totalLvls} cleared · ★ ${totals.stars}/${totalLvls * 3}`;
+
+  document.querySelectorAll('#invasion-chapters .chapter-tab').forEach(btn => {
+    btn.setAttribute('aria-selected', String(btn.dataset.range === activeInvasionChapter));
+  });
 
   const grid = $('invasion-level-grid');
   if (grid) {
     grid.replaceChildren();
     for (const lvl of INVASION_LEVELS) {
+      if (!chapterMatches(lvl.demoNumber, activeInvasionChapter)) continue;
+      const chMeta = INVASION_CHAPTERS.find(c => c.id === lvl.chapter) || INVASION_CHAPTERS[0];
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'invasion-lvl-btn';
+      btn.style.setProperty('--tier-color', chMeta.color);
       const stars = invasionProgress.stars[lvl.id] || 0;
       const icons = [...new Set((lvl.enemies || []).map(e => e.type))]
         .map(tid => `<img src="${ENEMY_MAP[tid]?.sprite || ''}" alt="${ENEMY_MAP[tid]?.name || tid}" loading="lazy">`)
         .join('');
-      btn.innerHTML = `<span class="invasion-lvl-num">${lvl.demoNumber}</span>`
+      btn.innerHTML = `<span class="invasion-lvl-tier">T${lvl.chapter} · ${lvl.chapterName.split(' ')[0]}</span>`
+        + `<span class="invasion-lvl-num">${lvl.demoNumber}</span>`
         + `<span class="invasion-lvl-name">${lvl.name}</span>`
         + `<span class="invasion-lvl-icons">${icons}</span>`
         + `<span class="invasion-lvl-stars">${'★'.repeat(stars)}${'<span style="opacity:.3">★</span>'.repeat(3 - stars)}</span>`;
@@ -1661,7 +1672,7 @@ function showModeResult(gm, win) {
       title.textContent = isFinal ? 'INVASION CLEARED!' : `SECTOR ${idx + 1}/${total} CLEAR!`;
       starsEl.innerHTML = [1, 2, 3].map(i => i <= stars ? '★' : '<span class="dim-star">★</span>').join('');
       $('result-text').textContent = isFinal
-        ? (isMP ? 'Every sector purged! Waiting for final standings…' : 'All 10 Invasion demo sectors cleared! Great aim.')
+        ? (isMP ? 'Every sector purged! Waiting for final standings…' : `All ${total} Invasion sectors cleared! Master aim.`)
         : 'All blocks and moving enemies destroyed in one burst.';
       if (!isFinal) advanceNext('NEXT LEVEL\u00A0›');
       if (!isMP) { btnRetry.textContent = 'REPLAY LEVEL'; btnRetry.classList.remove('hidden'); }
@@ -1957,6 +1968,26 @@ $('level-chapters')?.addEventListener('click', e => {
   const tab = e.target.closest('.chapter-tab');
   if (!tab) return;
   buildLevelGrid(tab.dataset.range);
+});
+$('invasion-chapters')?.addEventListener('click', e => {
+  const tab = e.target.closest('.chapter-tab');
+  if (!tab) return;
+  buildInvasionHub(tab.dataset.range);
+});
+$('invasion-chapters')?.addEventListener('keydown', e => {
+  const tabs = [...document.querySelectorAll('#invasion-chapters .chapter-tab')];
+  const idx = tabs.indexOf(document.activeElement);
+  if (idx < 0) return;
+  let next = -1;
+  if (e.key === 'ArrowRight') next = (idx + 1) % tabs.length;
+  else if (e.key === 'ArrowLeft') next = (idx - 1 + tabs.length) % tabs.length;
+  else if (e.key === 'Home') next = 0;
+  else if (e.key === 'End') next = tabs.length - 1;
+  if (next >= 0) {
+    e.preventDefault();
+    tabs[next].focus();
+    buildInvasionHub(tabs[next].dataset.range);
+  }
 });
 $('level-chapters')?.addEventListener('keydown', e => {
   const tabs = [...document.querySelectorAll('#level-chapters .chapter-tab')];
@@ -3279,11 +3310,12 @@ function renderRaceLobby(room) {
   lockChk.disabled = !isHost;
 
   const isCampaign = room.config.courseMode === 'campaign';
-  const isStageMode = gm !== 'endless-duel' && gm !== 'forge-duel' && gm !== 'invasion';
+  const isStageMode = gm !== 'endless-duel' && gm !== 'forge-duel';
+  const isInvasion = gm === 'invasion';
   $('race-level-count-wrap').hidden = !isStageMode;
-  $('race-course-mode-wrap').hidden = !isStageMode;
-  $('race-start-level-wrap').hidden = !isStageMode || !isCampaign || gm === 'target-hunt';
-  $('race-seed-wrap').hidden = !isStageMode || isCampaign;
+  $('race-course-mode-wrap').hidden = !isStageMode || isInvasion;
+  $('race-start-level-wrap').hidden = !isStageMode || isInvasion || !isCampaign || gm === 'target-hunt';
+  $('race-seed-wrap').hidden = !isStageMode || isInvasion || isCampaign;
   $('race-budget-wrap').hidden = gm !== 'gauntlet';
   $('race-loadout-wrap').hidden = gm !== 'gauntlet';
   $('race-lock-wrap').hidden = gm !== 'gauntlet';
@@ -3338,7 +3370,7 @@ function renderRaceLobby(room) {
   const n = room.config.levelCount;
   const summaryByMode = {
     race: `First to clear ${n} level${n === 1 ? '' : 's'} wins · ${modeLabel} · Same levels for all (${room.players.length}/${room.maxPlayers}).`,
-    invasion: `10-level demo set with 5 moving alien enemy types · First to clear all 10 sectors wins.`,
+    invasion: `First to clear ${Math.min(n, INVASION_LEVELS.length)} Invasion sectors wins · 5 moving alien enemy types across 5 difficulty tiers.`,
     'score-rush': `${n} board${n === 1 ? '' : 's'}, one burst each — highest total score wins · ${modeLabel} · Partial destruction counts.`,
     gauntlet: `${GAUNTLET_LIVES} lives over ${n} boards · ${room.config.budgetPct ?? 75}% burst budget · ${room.config.lockLoadout ? `${room.config.loadoutPreset || 'standard'} loadout locked` : 'free loadout choice'} · Furthest progress wins once everyone is out.`,
     'target-hunt': `Destroy the marked target on ${n} board${n === 1 ? '' : 's'} — first to clear them all wins. Everything else is optional.`,

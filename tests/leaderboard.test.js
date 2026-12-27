@@ -119,6 +119,8 @@ test('validateScoreSubmission accepts valid payloads and rejects invalid ones', 
   assert.equal(validateScoreSubmission({ board: 'score-rush', playerId: pid, score: -10 }).ok, false);
   assert.equal(validateScoreSubmission({ board: 'score-rush', playerId: pid, score: 999_999_999 }).ok, false);
   assert.equal(validateScoreSubmission({ board: 'campaign', playerId: pid, score: 100, clears: 151 }).ok, false);
+  assert.equal(validateScoreSubmission({ board: 'invasion', playerId: pid, score: 5000, clears: 50, stars: 120 }).ok, true);
+  assert.equal(validateScoreSubmission({ board: 'invasion', playerId: pid, score: 5000, clears: 51, stars: 120 }).ok, false);
   assert.equal(validateScoreSubmission({ board: 'campaign', playerId: pid, score: 100, stars: 451 }).ok, false);
   assert.equal(validateScoreSubmission({ board: 'campaign', playerId: 'bad', score: 100 }).ok, false);
   assert.equal(validateScoreSubmission({ board: 'nope', playerId: pid, score: 100 }).ok, false);
@@ -164,6 +166,6 @@ test('formatLeaderboardMetric formats all board types', () => {
   assert.equal(formatLeaderboardMetric('score-rush', { score: 15000, clears: 4 }).secondary, '4/5 clears');
   assert.equal(formatLeaderboardMetric('forge-duel', { score: 3000, clears: 1 }).secondary, '1 board');
   assert.equal(formatLeaderboardMetric('forge-duel', { score: 3000, clears: 2 }).secondary, '2 boards');
-  assert.equal(formatLeaderboardMetric('invasion', { score: 24500, clears: 8, stars: 22 }).secondary, '8/10 cleared · 22★');
+  assert.equal(formatLeaderboardMetric('invasion', { score: 24500, clears: 28, stars: 72 }).secondary, '28/50 cleared · 72★');
   assert.equal(formatLeaderboardMetric('campaign', { score: 25000, clears: 12, stars: 30 }).secondary, '12/150 lvls · 30★');
 });
