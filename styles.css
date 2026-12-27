@@ -2126,3 +2126,204 @@ button.race-player-pill { font: inherit; appearance: none; }
   .lb-meta-row { flex-direction: column; align-items: flex-start; }
   .lb-row { grid-template-columns: 34px 1fr auto; padding: 8px 10px; gap: 8px; }
 }
+
+/* ---------- Invasion Mode ---------- */
+.stat.is-enemy .stat-label { color: #ff7aa8; }
+.stat.is-enemy .stat-val { color: #ff78b8; text-shadow: 0 0 12px rgba(255, 92, 168, 0.55); }
+
+.mode-card-featured {
+  grid-column: 1 / -1;
+  grid-row: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto;
+  gap: 12px;
+  border-color: rgba(255, 118, 198, 0.5);
+  background: linear-gradient(145deg, rgba(46, 18, 78, 0.85), rgba(18, 10, 48, 0.92));
+  box-shadow: 0 0 28px rgba(255, 92, 168, 0.16);
+}
+.mode-card-featured:hover {
+  border-color: rgba(255, 140, 210, 0.82);
+  background: linear-gradient(145deg, rgba(56, 22, 92, 0.9), rgba(22, 12, 58, 0.95));
+}
+.mode-banner {
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  display: block;
+}
+.mode-tag.is-new {
+  color: #ff8ec4;
+  letter-spacing: 0.12em;
+}
+.mode-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.mode-card-actions .big-btn {
+  flex: 1 1 140px;
+}
+@media (min-width: 600px) {
+  .mode-card-featured {
+    grid-template-columns: minmax(220px, 42%) minmax(0, 1fr);
+    grid-template-rows: auto auto auto;
+    align-items: start;
+  }
+  .mode-card-featured > .mode-banner {
+    grid-column: 1;
+    grid-row: 1 / 4;
+    width: 100%;
+    height: 100%;
+    max-height: 210px;
+  }
+  .mode-card-featured > header,
+  .mode-card-featured > p,
+  .mode-card-featured > footer {
+    grid-column: 2;
+    min-width: 0;
+  }
+}
+
+.invasion-panel { width: min(760px, 100%); }
+.invasion-cta-row { margin-bottom: 14px; }
+.invasion-section-title {
+  margin: 14px 0 10px;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--cyan);
+}
+.invasion-level-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: 10px;
+}
+.invasion-lvl-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 12px 8px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 118, 198, 0.35);
+  background: linear-gradient(180deg, rgba(44, 18, 84, 0.72), rgba(18, 9, 44, 0.88));
+  color: var(--text);
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.invasion-lvl-btn:hover {
+  transform: translateY(-2px);
+  border-color: rgba(255, 140, 210, 0.8);
+  box-shadow: 0 6px 18px rgba(255, 92, 168, 0.24);
+}
+.invasion-lvl-num {
+  font-size: 20px;
+  font-weight: 900;
+  color: var(--gold);
+  line-height: 1;
+}
+.invasion-lvl-name {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #fff;
+  text-align: center;
+  line-height: 1.25;
+}
+.invasion-lvl-icons {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 22px;
+}
+.invasion-lvl-icons img {
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+  border-radius: 4px;
+}
+.invasion-lvl-stars {
+  font-size: 12px;
+  color: var(--gold);
+  letter-spacing: 0.08em;
+}
+
+.enemy-codex-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+}
+.enemy-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid rgba(155, 115, 255, 0.34);
+  background: var(--surface-card);
+  transition: border-color 0.14s ease, transform 0.12s ease;
+}
+.enemy-card:hover {
+  border-color: rgba(92, 225, 255, 0.65);
+  transform: translateY(-1px);
+}
+.enemy-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.enemy-card-sprite {
+  width: 58px;
+  height: 58px;
+  flex: none;
+  object-fit: contain;
+  border-radius: 12px;
+  background: rgba(8, 4, 24, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  padding: 4px;
+}
+.enemy-card-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.enemy-card-role {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--cyan);
+}
+.enemy-card-name {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--gold);
+}
+.enemy-card-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.enemy-stat-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 800;
+  background: rgba(8, 4, 24, 0.65);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #e8e2ff;
+}
+.enemy-card p {
+  margin: 0;
+  font-size: 12.2px;
+  color: var(--dim);
+  line-height: 1.4;
+}

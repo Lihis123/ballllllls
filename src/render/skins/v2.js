@@ -274,18 +274,43 @@ export const v2Skin = {
     c.restore();
   },
 
-  paintBackdrop(c, view, arena) {
+  paintBackdrop(c, view, arena, opts = {}) {
+    const isInvasion = opts?.theme === 'invasion';
+    const bgOverride = opts?.bgOverride;
     c.save();
     c.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
     c.clearRect(0, 0, view.w, view.h);
 
     // Rich deep cosmic twilight gradient
     const bg = c.createLinearGradient(0, 0, 0, view.h);
-    bg.addColorStop(0, '#160b38');
-    bg.addColorStop(0.55, '#0c0724');
-    bg.addColorStop(1, '#070416');
+    if (isInvasion) {
+      bg.addColorStop(0, '#240928');
+      bg.addColorStop(0.55, '#130624');
+      bg.addColorStop(1, '#080316');
+    } else {
+      bg.addColorStop(0, '#160b38');
+      bg.addColorStop(0.55, '#0c0724');
+      bg.addColorStop(1, '#070416');
+    }
     c.fillStyle = bg;
     c.fillRect(0, 0, view.w, view.h);
+
+    // Blend Invasion AssetGen cosmic rift backdrop when available
+    if (isInvasion && bgOverride && bgOverride.complete && bgOverride.naturalWidth) {
+      const s = Math.max(view.w / bgOverride.naturalWidth, view.h / bgOverride.naturalHeight);
+      c.save();
+      c.globalAlpha = 0.62;
+      c.drawImage(
+        bgOverride,
+        (view.w - bgOverride.naturalWidth * s) / 2,
+        (view.h - bgOverride.naturalHeight * s) / 2,
+        bgOverride.naturalWidth * s,
+        bgOverride.naturalHeight * s,
+      );
+      c.restore();
+      c.fillStyle = 'rgba(10, 4, 24, 0.42)';
+      c.fillRect(0, 0, view.w, view.h);
+    }
 
     // Subtle radial spotlight behind the playfield
     const spotR = Math.max(view.w, view.h) * 0.65;
@@ -370,9 +395,15 @@ export const v2Skin = {
     c.lineJoin = 'round';
     c.lineCap = 'round';
     const borderGrad = c.createLinearGradient(0, 0, FIELD_W, FIELD_H);
-    borderGrad.addColorStop(0, 'rgba(110, 232, 255, 0.92)');
-    borderGrad.addColorStop(0.5, 'rgba(176, 132, 255, 0.92)');
-    borderGrad.addColorStop(1, 'rgba(255, 118, 198, 0.85)');
+    if (isInvasion) {
+      borderGrad.addColorStop(0, 'rgba(255, 106, 157, 0.94)');
+      borderGrad.addColorStop(0.5, 'rgba(180, 120, 255, 0.94)');
+      borderGrad.addColorStop(1, 'rgba(92, 225, 255, 0.92)');
+    } else {
+      borderGrad.addColorStop(0, 'rgba(110, 232, 255, 0.92)');
+      borderGrad.addColorStop(0.5, 'rgba(176, 132, 255, 0.92)');
+      borderGrad.addColorStop(1, 'rgba(255, 118, 198, 0.85)');
+    }
 
     c.beginPath();
     traceOpen();

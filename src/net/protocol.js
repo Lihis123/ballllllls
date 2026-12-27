@@ -9,7 +9,7 @@ export const MIN_RACE_LEVELS = 1;
 export const MAX_RACE_LEVELS = 150;
 export const DEFAULT_RACE_LEVELS = 10;
 export const COURSE_MODES = ['campaign', 'escalating', 'random'];
-export const GAME_MODES = ['race', 'score-rush', 'gauntlet', 'target-hunt', 'endless-duel', 'forge-duel'];
+export const GAME_MODES = ['race', 'score-rush', 'gauntlet', 'target-hunt', 'endless-duel', 'forge-duel', 'invasion'];
 export const GAME_MODE_LABELS = {
   race: 'Race',
   'score-rush': 'Score Rush',
@@ -17,6 +17,7 @@ export const GAME_MODE_LABELS = {
   'target-hunt': 'Target Hunt',
   'endless-duel': 'Endless Duel',
   'forge-duel': 'Forge Duel',
+  invasion: 'Invasion',
 };
 // Mirrors PRESETS ids in src/balls.js (asserted in tests).
 export const LOADOUT_PRESET_IDS = ['standard', 'balanced', 'swarm', 'heavy', 'piercer', 'explosive', 'splitter', 'frost', 'ember'];
@@ -90,6 +91,7 @@ export function formatGameConfigSummary(raw = {}) {
   const gmLabel = GAME_MODE_LABELS[cfg.gameMode] || 'Race';
   if (cfg.gameMode === 'endless-duel') return `${gmLabel} · Shared seed`;
   if (cfg.gameMode === 'forge-duel') return `${gmLabel} · Build & break`;
+  if (cfg.gameMode === 'invasion') return `${gmLabel} · 10-level demo · Moving enemies`;
 
   const courseLabel = {
     campaign: 'Campaign',

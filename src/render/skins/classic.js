@@ -139,27 +139,32 @@ export const classicSkin = {
     c.restore();
   },
 
-  paintBackdrop(c, view, arena) {
+  paintBackdrop(c, view, arena, opts = {}) {
+    const isInvasion = opts?.theme === 'invasion';
+    const bgOverride = isInvasion && opts?.bgOverride && opts.bgOverride.complete && opts.bgOverride.naturalWidth
+      ? opts.bgOverride
+      : null;
+    const activeBg = bgOverride || (bgImg && bgImg.complete && bgImg.naturalWidth ? bgImg : null);
     c.save();
     c.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
     c.clearRect(0, 0, view.w, view.h);
-    if (bgImg && bgImg.complete && bgImg.naturalWidth) {
-      const s = Math.max(view.w / bgImg.naturalWidth, view.h / bgImg.naturalHeight);
+    if (activeBg) {
+      const s = Math.max(view.w / activeBg.naturalWidth, view.h / activeBg.naturalHeight);
       c.drawImage(
-        bgImg,
-        (view.w - bgImg.naturalWidth * s) / 2,
-        (view.h - bgImg.naturalHeight * s) / 2,
-        bgImg.naturalWidth * s,
-        bgImg.naturalHeight * s,
+        activeBg,
+        (view.w - activeBg.naturalWidth * s) / 2,
+        (view.h - activeBg.naturalHeight * s) / 2,
+        activeBg.naturalWidth * s,
+        activeBg.naturalHeight * s,
       );
     } else {
       const g = c.createLinearGradient(0, 0, 0, view.h);
-      g.addColorStop(0, '#1b0b44');
+      g.addColorStop(0, isInvasion ? '#240928' : '#1b0b44');
       g.addColorStop(1, '#0b0620');
       c.fillStyle = g;
       c.fillRect(0, 0, view.w, view.h);
     }
-    c.fillStyle = 'rgba(5,2,18,0.35)';
+    c.fillStyle = isInvasion ? 'rgba(12,3,22,0.45)' : 'rgba(5,2,18,0.35)';
     c.fillRect(0, 0, view.w, view.h);
 
     c.translate(view.ox, view.oy);

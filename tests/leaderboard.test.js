@@ -164,5 +164,6 @@ test('formatLeaderboardMetric formats all board types', () => {
   assert.equal(formatLeaderboardMetric('score-rush', { score: 15000, clears: 4 }).secondary, '4/5 clears');
   assert.equal(formatLeaderboardMetric('forge-duel', { score: 3000, clears: 1 }).secondary, '1 board');
   assert.equal(formatLeaderboardMetric('forge-duel', { score: 3000, clears: 2 }).secondary, '2 boards');
+  assert.equal(formatLeaderboardMetric('invasion', { score: 24500, clears: 8, stars: 22 }).secondary, '8/10 cleared · 22★');
   assert.equal(formatLeaderboardMetric('campaign', { score: 25000, clears: 12, stars: 30 }).secondary, '12/150 lvls · 30★');
 });

@@ -29,6 +29,7 @@ import {
 } from '../modes.js';
 import { BALL_TYPES } from '../balls.js';
 import { MAX_AIM_DEG } from '../engine.js';
+import { INVASION_LEVELS, isInvasionLevelId } from '../invasionLevels.js';
 
 const BALL_TYPE_IDS = new Set(BALL_TYPES.map((t) => t.id));
 const SPECTATE_SPEEDS = new Set([1, 2, 4]);
@@ -89,6 +90,10 @@ export function sanitizeSpectateMessage(room, sender, data) {
     return { ...base, forgeRows: verdict.rows, forgeBurst: verdict.burst, stageIndex };
   }
   const levelId = Math.floor(Number(data.levelId));
+  if (gm === 'invasion') {
+    if (!isInvasionLevelId(levelId)) return null;
+    return { ...base, levelId };
+  }
   if (!Number.isFinite(levelId) || levelId < 1 || levelId > TOTAL_CAMPAIGN_LEVELS) return null;
   return { ...base, levelId };
 }
@@ -331,6 +336,10 @@ export function updateLobbyConfig(room, playerId, patch = {}) {
 function buildStages(room, resolvedSeed) {
   const gm = room.config.gameMode || 'race';
   if (gm === 'endless-duel' || gm === 'forge-duel') return [];
+  if (gm === 'invasion') {
+    const count = Math.min(INVASION_LEVELS.length, Math.max(1, Math.floor(Number(room.config.levelCount) || INVASION_LEVELS.length)));
+    return INVASION_LEVELS.slice(0, count).map((l) => l.id);
+  }
   if (gm === 'target-hunt') {
     return buildTargetLevelIds({
       levelCount: room.config.levelCount,
@@ -431,7 +440,7 @@ function maybeFinishRoom(room, now) {
   const connected = room.players.filter((p) => p.connected);
   const winnerByStandings = () => sortModeStandings(room.players, gm)[0]?.id || '';
 
-  if (gm === 'race' || gm === 'target-hunt') {
+  if (gm === 'race' || gm === 'target-hunt' || gm === 'invasion') {
     const finisher = room.players.find(
       (p) => p.completedLevels >= room.race.levelIds.length && room.race.levelIds.length > 0,
     );

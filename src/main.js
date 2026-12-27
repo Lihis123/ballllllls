@@ -2,13 +2,18 @@
 // Engine (engine.js) is pure logic; everything here is presentation only.
 import { BLOCKS, BLOCK_MAP, FAMILIES } from './blocks.js';
 import { LEVELS, levelById, generateEndless } from './levels.js';
+import { ENEMY_TYPES, ENEMY_MAP } from './enemies.js';
+import { INVASION_LEVELS, invasionLevelById } from './invasionLevels.js';
 import {
-  createSimulation, launch, stepSimulation, previewTrajectory, remainingDestructible, remainingTargets,
+  createSimulation, launch, stepSimulation, previewTrajectory, remainingDestructible, remainingTargets, remainingEnemies,
   FIELD_W, FIELD_H, CELL, GRID_TOP, BALL_R, SHOOTER, clamp, MAX_AIM_DEG,
 } from './engine.js';
 import { getShape } from './shapes.js';
 import { drawSingularityLauncher } from './render/launcher.js';
 import { isTargetBlock, drawTargetUnderlay, drawTargetOverlay } from './render/targetBeacon.js';
+import {
+  ensureEnemyAssets, getInvasionBackdropImg, drawEnemyPaths, drawEnemies,
+} from './render/enemies.js';
 import { BALL_TYPES, BALL_MAP, MAX_LOADOUT_TYPES, sanitizeSelectedTypes, mixBallTypes, presetAllocation } from './balls.js';
 import {
   SCORE_RUSH_CLEAR_BONUS, GAUNTLET_LIVES, GAUNTLET_DEFAULT_BUDGET_PCT,
@@ -62,6 +67,8 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
 };
 const progress = Object.assign({ unlocked: 1, stars: {}, scores: {} }, store.get('bbb_progress', {}));
+const invasionProgress = Object.assign({ stars: {}, scores: {} }, store.get('bbb_invasion_progress', {}));
+function saveInvasionProgress() { store.set('bbb_invasion_progress', invasionProgress); }
 const savedSettings = store.get('bbb_settings', {});
 const { settings: gfxSettings, migrated: gfxMigrated } = migrateSavedGraphicsSettings(savedSettings);
 const settings = Object.assign(
@@ -155,6 +162,9 @@ const AudioSys = {
   winSnd() { if (SampleBank.play('win', 0.7)) return; [523, 659, 784, 1046, 1318].forEach((f, i) => this.tone(f, 0.3, 'triangle', 0.25, null, i * 0.11)); },
   raceWinSnd() { if (SampleBank.play('raceWin', 0.8)) return; this.winSnd(); },
   raceLoseSnd() { if (SampleBank.play('raceLose', 0.75)) return; [392, 349, 311, 261].forEach((f, i) => this.tone(f, 0.32, 'sawtooth', 0.16, f * 0.88, i * 0.17)); },
+  enemyDeathSnd() { if (SampleBank.play('enemyDeath', 0.65)) return; this.tone(580, 0.12, 'sawtooth', 0.22, 180); this.tone(860, 0.14, 'triangle', 0.18, 1280, 0.04); },
+  enemySplitSnd() { if (SampleBank.play('enemySplit', 0.65)) return; this.tone(420, 0.09, 'sine', 0.2, 820); this.tone(620, 0.11, 'sine', 0.18, 1080, 0.06); },
+  enemyPhaseSnd() { if (SampleBank.play('enemyPhase', 0.45)) return; this.tone(940, 0.1, 'triangle', 0.12, 460); },
   failSnd() { [392, 330, 262, 196].forEach((f, i) => this.tone(f, 0.35, 'sawtooth', 0.14, null, i * 0.16)); },
   clang() { this.tone(180, 0.08, 'square', 0.12); },
 };
@@ -168,6 +178,9 @@ const SFX_URLS = {
   win: 'assets/audio/win.mp3',
   raceWin: 'assets/audio/race-win.mp3',
   raceLose: 'assets/audio/race-lose.mp3',
+  enemyDeath: 'assets/audio/enemy-death.mp3',
+  enemySplit: 'assets/audio/enemy-split.mp3',
+  enemyPhase: 'assets/audio/enemy-phase.mp3',
 };
 const SampleBank = {
   buffers: {}, musicBuffer: null, musicSrc: null, initStarted: false,
@@ -236,9 +249,11 @@ function resize() {
 }
 function ensureBackdrop(arena) {
   const skin = activeSkin();
-  const key = `${skin.id}:${arena?.id || 'rect'}:${view.bw}x${view.bh}`;
+  const isInvasion = currentLevel?.theme === 'invasion' || (sim?.totalEnemies || 0) > 0;
+  const bgOverride = isInvasion ? getInvasionBackdropImg() : null;
+  const key = `${skin.id}:${arena?.id || 'rect'}:${view.bw}x${view.bh}:${isInvasion ? (bgOverride ? 'inv1' : 'inv0') : 'std'}`;
   if (!bgDirty && key === lastBgKey) return;
-  skin.paintBackdrop(bgCtx, view, arena);
+  skin.paintBackdrop(bgCtx, view, arena, { theme: isInvasion ? 'invasion' : 'default', bgOverride });
   lastBgKey = key;
   bgDirty = false;
 }
@@ -350,6 +365,49 @@ function processEvents(evs) {
       case 'spawnBlock': burstFx(e.x, e.y, '#ffffff', 10, 180, 0.4, 3.5); break;
       case 'rainbow': floatFx(e.x, e.y - 24, e.mode.toUpperCase(), '#f0b8ff', 16); break;
       case 'regen': burstFx(e.x, e.y, '#8affc1', 3, 80, 0.5, 3); break;
+      case 'enemyHit': {
+        const def = ENEMY_MAP[e.typeId];
+        sparks(e.x, e.y, def?.glow || '#5ce1ff', 5);
+        if (++hits <= 3) AudioSys.hit(2);
+        break;
+      }
+      case 'enemyShieldHit':
+        sparks(e.x, e.y, '#8ab8ff', 6);
+        ringFx(e.x, e.y, 44, '#8ab8ff', 0.28);
+        AudioSys.tone(920, 0.08, 'sine', 0.14);
+        break;
+      case 'enemyShieldRegen':
+        ringFx(e.x, e.y, 42, '#5cb4ff', 0.4);
+        break;
+      case 'enemyDeath': {
+        const def = ENEMY_MAP[e.typeId];
+        const col = def?.glow || '#ff78b8';
+        burstFx(e.x, e.y, col, 22, 340, 0.65, 4.8);
+        burstFx(e.x, e.y, '#ffffff', 8, 220, 0.38, 3.2);
+        ringFx(e.x, e.y, 68, col, 0.42);
+        floatFx(e.x, e.y - 18, `+${e.score}`, '#ffd23f', e.combo > 3 ? 28 : 22);
+        if (e.combo > 1) floatFx(e.x, e.y - 46, `COMBO ×${e.combo}`, '#ff8ec4', 17);
+        shake = Math.min(10, shake + 3);
+        AudioSys.enemyDeathSnd();
+        break;
+      }
+      case 'enemyPhased':
+        sparks(e.x, e.y, '#d8b8ff', 5);
+        AudioSys.enemyPhaseSnd();
+        break;
+      case 'enemyBlink':
+        zapLines.push({ x1: e.x, y1: e.y, x2: e.x2, y2: e.y2, life: 0.22 });
+        if (zapLines.length > 20) zapLines.splice(0, zapLines.length - 20);
+        burstFx(e.x, e.y, '#c77dff', 8, 180, 0.35, 3);
+        burstFx(e.x2, e.y2, '#c77dff', 8, 180, 0.35, 3);
+        AudioSys.enemyPhaseSnd();
+        break;
+      case 'enemySplit':
+        ringFx(e.x, e.y, 74, '#63f5b2', 0.45);
+        burstFx(e.x, e.y, '#63f5b2', 20, 260, 0.55, 4);
+        floatFx(e.x, e.y - 24, 'SPLIT!', '#63f5b2', 20);
+        AudioSys.enemySplitSnd();
+        break;
       case 'bounce': break;
       case 'wallBounce': sparks(e.x, e.y, '#8ce8ff', 3); break;
       case 'deflectHit': sparks(e.x, e.y, '#ffd8a8', 3); break;
@@ -478,7 +536,7 @@ function levelFromSpectateAttempt(attempt) {
       burst: attempt.forgeBurst,
     });
   }
-  const base = levelById(attempt.levelId) || LEVELS[0];
+  const base = (gm === 'invasion' ? invasionLevelById(attempt.levelId) : levelById(attempt.levelId)) || LEVELS[0];
   if (gm === 'target-hunt') return targetLevelFor(base);
   if (gm === 'gauntlet') return gauntletLevelFor(base, raceRoom?.config?.budgetPct);
   return base;
@@ -731,6 +789,9 @@ function resetSim(level, announce = false) {
 function startLevel(level, m = 'campaign') {
   currentLevel = level; mode = m;
   modeNextAction = null;
+  if (level?.theme === 'invasion' || (Array.isArray(level?.enemies) && level.enemies.length > 0)) {
+    ensureEnemyAssets(() => { bgDirty = true; pauseFrameRendered = false; });
+  }
   if (m === 'endless' && !level._endless) { endlessDepth = 1; bankedScore = 0; }
   resetSim(level, true);
   screen = 'game';
@@ -748,11 +809,14 @@ function startLevel(level, m = 'campaign') {
     updateRaceBar();
   } else {
     const label = GAME_MODE_LABELS[gm];
+    const dispNum = level.demoNumber || level.id;
     $('hud-name').textContent = m === 'endless'
       ? `Endless · Depth ${endlessDepth}`
-      : label && gm !== 'race'
-        ? `${label} — ${level.name}`
-        : `Level ${level.id} — ${level.name}`;
+      : m === 'invasion'
+        ? `Invasion ${dispNum}/10 — ${level.name}`
+        : label && gm !== 'race'
+          ? `${label} — ${level.name}`
+          : `Level ${level.id} — ${level.name}`;
     $('race-bar').classList.add('hidden');
   }
   $('hud-sub').textContent = (level.sub || '') + modeHudSuffix();
@@ -787,7 +851,7 @@ function syncMenuVideo() {
   }
 }
 reducedMotionQuery?.addEventListener?.('change', syncMenuVideo);
-const OVERLAY_SCREEN_IDS = ['screen-menu', 'screen-modes', 'screen-forge', 'screen-levels', 'screen-how', 'screen-blocks', 'screen-pause', 'screen-settings', 'screen-result'];
+const OVERLAY_SCREEN_IDS = ['screen-menu', 'screen-modes', 'screen-invasion', 'screen-forge', 'screen-levels', 'screen-how', 'screen-blocks', 'screen-pause', 'screen-settings', 'screen-result'];
 function syncBackgroundInert() {
   const overlayOpen = OVERLAY_SCREEN_IDS.some(id => !$(id)?.classList.contains('hidden'));
   for (const id of ['hud', 'stage', 'bottom-dock', 'loadout', 'controls']) {
@@ -805,7 +869,7 @@ function openScreen(id) {
   if (id) {
     const el = $(id);
     el.classList.remove('hidden');
-    if (['screen-levels', 'screen-how', 'screen-blocks', 'screen-modes'].includes(id) && !el.contains(document.activeElement)) {
+    if (['screen-levels', 'screen-how', 'screen-blocks', 'screen-modes', 'screen-invasion'].includes(id) && !el.contains(document.activeElement)) {
       el.querySelector('.close-btn')?.focus();
     }
   }
@@ -1073,7 +1137,7 @@ window.addEventListener('keydown', e => {
       if (!forgeIsMultiplayer) { e.preventDefault(); gotoMenu(); }
       return;
     }
-    const subOpen = ['screen-levels', 'screen-how', 'screen-blocks', 'screen-modes']
+    const subOpen = ['screen-levels', 'screen-how', 'screen-blocks', 'screen-modes', 'screen-invasion']
       .some(id => !$(id).classList.contains('hidden'));
     if (subOpen) { e.preventDefault(); gotoMenu(); return; }
     if (screen === 'game' && $('screen-result').classList.contains('hidden')) { e.preventDefault(); pauseGame(); return; }
@@ -1162,6 +1226,8 @@ $('btn-endless').addEventListener('click', () => {
   startLevel(lvl, 'endless');
 });
 $('btn-modes').addEventListener('click', () => { AudioSys.ensure(); syncSoloModeSettingsUI(); openScreen('screen-modes'); });
+$('btn-invasion-hub')?.addEventListener('click', () => { AudioSys.ensure(); openInvasionHub(); });
+$('btn-invasion-play-first')?.addEventListener('click', () => { AudioSys.ensure(); startSoloMode('invasion'); });
 $('btn-leaderboard').addEventListener('click', () => { AudioSys.ensure(); openLeaderboard(); });
 document.querySelectorAll('.solo-mode-btn').forEach(b => {
   b.addEventListener('click', () => startSoloMode(b.dataset.mode));
@@ -1352,7 +1418,7 @@ function stageLevelForMultiplayer(idx) {
       burst: board.burst,
     });
   }
-  const base = levelById(race.levelIds[idx]) || LEVELS[0];
+  const base = (gm === 'invasion' ? invasionLevelById(race.levelIds[idx]) : levelById(race.levelIds[idx])) || LEVELS[0];
   if (gm === 'target-hunt') return targetLevelFor(base);
   if (gm === 'gauntlet') return gauntletLevelFor(base, raceRoom.config?.budgetPct);
   return base;
@@ -1365,6 +1431,79 @@ function startMultiplayerStage(idx) {
   if (lvl) startLevel(lvl, 'race');
 }
 
+function getInvasionTotals() {
+  const score = Object.values(invasionProgress.scores || {}).reduce((acc, v) => acc + (Number(v) || 0), 0);
+  const clears = Object.keys(invasionProgress.stars || {}).length;
+  const stars = Object.values(invasionProgress.stars || {}).reduce((acc, v) => acc + (Number(v) || 0), 0);
+  return { score, clears, stars };
+}
+
+function buildInvasionHub() {
+  ensureEnemyAssets(() => { bgDirty = true; });
+  const totals = getInvasionTotals();
+  const sumEl = $('invasion-summary');
+  if (sumEl) sumEl.textContent = `${totals.clears}/10 cleared · ★ ${totals.stars}/30`;
+
+  const grid = $('invasion-level-grid');
+  if (grid) {
+    grid.replaceChildren();
+    for (const lvl of INVASION_LEVELS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'invasion-lvl-btn';
+      const stars = invasionProgress.stars[lvl.id] || 0;
+      const icons = [...new Set((lvl.enemies || []).map(e => e.type))]
+        .map(tid => `<img src="${ENEMY_MAP[tid]?.sprite || ''}" alt="${ENEMY_MAP[tid]?.name || tid}" loading="lazy">`)
+        .join('');
+      btn.innerHTML = `<span class="invasion-lvl-num">${lvl.demoNumber}</span>`
+        + `<span class="invasion-lvl-name">${lvl.name}</span>`
+        + `<span class="invasion-lvl-icons">${icons}</span>`
+        + `<span class="invasion-lvl-stars">${'★'.repeat(stars)}${'<span style="opacity:.3">★</span>'.repeat(3 - stars)}</span>`;
+      btn.addEventListener('click', () => { AudioSys.ensure(); startInvasionLevel(lvl.id); });
+      grid.appendChild(btn);
+    }
+  }
+
+  const codex = $('invasion-enemy-codex');
+  if (codex && !codex.children.length) {
+    for (const def of ENEMY_TYPES) {
+      const card = document.createElement('article');
+      card.className = 'enemy-card';
+      const stats = [`HP ${def.hp}`];
+      if (def.shield) stats.push(`Shield ${def.shield}`);
+      if (def.armor) stats.push(`Armor ${def.armor}`);
+      stats.push(def.motion);
+      card.innerHTML = `<div class="enemy-card-head">`
+        + `<img class="enemy-card-sprite" src="${def.sprite}" alt="${def.name}" loading="lazy">`
+        + `<div class="enemy-card-meta"><span class="enemy-card-role">${def.role}</span><h4 class="enemy-card-name">${def.name}</h4></div>`
+        + `</div>`
+        + `<div class="enemy-card-stats">${stats.map(s => `<span class="enemy-stat-pill">${s}</span>`).join('')}</div>`
+        + `<p>${def.desc}</p>`;
+      codex.appendChild(card);
+    }
+  }
+}
+
+function openInvasionHub() {
+  leaveRoomIfIdleInLobby();
+  buildInvasionHub();
+  openScreen('screen-invasion');
+}
+
+function startInvasionLevel(id) {
+  AudioSys.ensure();
+  leaveRoomIfIdleInLobby();
+  const lvl = invasionLevelById(id) || INVASION_LEVELS[0];
+  const idx = INVASION_LEVELS.findIndex(l => l.id === lvl.id);
+  soloSession = {
+    gameMode: 'invasion', stageIndex: Math.max(0, idx),
+    levelIds: INVASION_LEVELS.map(l => l.id),
+    score: 0, clears: 0, lives: GAUNTLET_LIVES, budgetPct: 100, loadoutPreset: 'standard',
+    lockLoadout: false, seed: 1, depth: 1,
+  };
+  startLevel(lvl, 'invasion');
+}
+
 function loadSoloStage() {
   const s = soloSession;
   if (!s) return;
@@ -1373,6 +1512,8 @@ function loadSoloStage() {
     const seed = endlessSeedFor(s.seed, s.depth - 1);
     lvl = generateEndless(seed, s.depth);
     lvl._endless = true; lvl._seed = seed;
+  } else if (s.gameMode === 'invasion') {
+    lvl = invasionLevelById(s.levelIds[s.stageIndex]) || INVASION_LEVELS[0];
   } else {
     const base = levelById(s.levelIds[s.stageIndex]) || LEVELS[0];
     lvl = s.gameMode === 'target-hunt' ? targetLevelFor(base)
@@ -1393,6 +1534,7 @@ function startSoloMode(gm) {
     lockLoadout: gm === 'gauntlet' ? Boolean(settings.soloGauntletLock) : false,
     seed: gm === 'endless-duel' ? dailySeed() : seed, depth: 1,
   };
+  if (gm === 'invasion') soloSession.levelIds = buildSoloStages(gm);
   if (gm === 'score-rush') soloSession.levelIds = buildSoloStages(gm, { levelCount: 5, seed });
   if (gm === 'gauntlet') soloSession.levelIds = buildSoloStages(gm, { levelCount: 10, startLevel: Math.min(progress.unlocked, 91) });
   if (gm === 'target-hunt') soloSession.levelIds = buildSoloStages(gm, { levelCount: 5, seed });
@@ -1502,7 +1644,39 @@ function showModeResult(gm, win) {
     return;
   }
 
-  if (gm === 'score-rush') {
+  if (gm === 'invasion') {
+    const idx = isMP ? raceStageIndex : (soloSession?.stageIndex ?? 0);
+    const total = isMP ? totalMP : (soloSession?.levelIds?.length || INVASION_LEVELS.length);
+    const isFinal = finalMP || (!isMP && idx + 1 >= total);
+    const remE = remainingEnemies(sim);
+    if (win) {
+      const stars = computeStars();
+      if (!isMP) {
+        invasionProgress.stars[currentLevel.id] = Math.max(invasionProgress.stars[currentLevel.id] || 0, stars);
+        invasionProgress.scores[currentLevel.id] = Math.max(invasionProgress.scores[currentLevel.id] || 0, sim.score);
+        saveInvasionProgress();
+        const totals = getInvasionTotals();
+        if (totals.score > 0) submitOnlineScore('invasion', totals);
+      }
+      title.textContent = isFinal ? 'INVASION CLEARED!' : `SECTOR ${idx + 1}/${total} CLEAR!`;
+      starsEl.innerHTML = [1, 2, 3].map(i => i <= stars ? '★' : '<span class="dim-star">★</span>').join('');
+      $('result-text').textContent = isFinal
+        ? (isMP ? 'Every sector purged! Waiting for final standings…' : 'All 10 Invasion demo sectors cleared! Great aim.')
+        : 'All blocks and moving enemies destroyed in one burst.';
+      if (!isFinal) advanceNext('NEXT LEVEL\u00A0›');
+      if (!isMP) { btnRetry.textContent = 'REPLAY LEVEL'; btnRetry.classList.remove('hidden'); }
+      AudioSys.winSnd();
+      burstFx(FIELD_W / 2, 300, '#ffd23f', 36, 360, 0.9, 5);
+      burstFx(FIELD_W / 2, 300, '#ff78b8', 28, 300, 0.9, 4.5);
+    } else {
+      title.textContent = 'INVASION HOLDS…';
+      starsEl.innerHTML = '<span class="dim-star">✕</span>';
+      $('result-text').textContent = `${rem} block${rem === 1 ? '' : 's'} and ${remE} enem${remE === 1 ? 'y' : 'ies'} survived. ${currentLevel.hint || ''}`;
+      btnRetry.textContent = 'TRY AGAIN';
+      btnRetry.classList.remove('hidden');
+      AudioSys.failSnd();
+    }
+  } else if (gm === 'score-rush') {
     const idx = isMP ? raceStageIndex : soloSession.stageIndex;
     const total = isMP ? totalMP : soloSession.levelIds.length;
     const isFinal = finalMP || (!isMP && idx + 1 >= total);
@@ -2008,7 +2182,7 @@ function render(nowMs) {
       const u = (d - FADE_START) / (PREVIEW_MAX_DIST - FADE_START);
       return 0.95 * Math.pow(1 - u, 1.6);
     };
-    const pKey = `${aimAngle.toFixed(2)}:${sim.spawnQueue?.[0] || 'standard'}:${arena.id}:${sim.destroyedCount || 0}:${sim.blocks.length}`;
+    const pKey = `${aimAngle.toFixed(2)}:${sim.spawnQueue?.[0] || 'standard'}:${arena.id}:${sim.destroyedCount || 0}:${sim.blocks.length}:${sim.enemiesDestroyed || 0}`;
     if (previewCache.key !== pKey) {
       const info = {};
       const pts = previewTrajectory(sim.blocks, aimAngle, PREVIEW_MAX_BOUNCES, info, {
@@ -2016,6 +2190,7 @@ function render(nowMs) {
         arena: sim.arena,
         unlocked: sim.unlocked,
         maxDist: PREVIEW_MAX_DIST,
+        enemies: sim.enemies,
       });
       previewCache = { key: pKey, pts, info };
     }
@@ -2156,25 +2331,44 @@ function render(nowMs) {
     drawTargetOverlay(ctx, _visibleTargets, t, { isV2: skin.id === 'v2', lowQuality, reducedMotion });
   }
 
-  // First-hit reticle & tooltip chip drawn ABOVE blocks so it is never occluded
+  // Moving enemies (patrol tracks under enemies, sprites & badges above blocks)
+  if (sim.enemies && sim.enemies.length > 0) {
+    drawEnemyPaths(ctx, sim.enemies, t, { aiming: sim.phase === 'aim', reducedMotion });
+    drawEnemies(ctx, sim.enemies, t, sim.time, renderCache, pxScale, { reducedMotion, lowQuality });
+  }
+
+  // First-hit reticle & tooltip chip drawn ABOVE blocks & enemies so it is never occluded
   if (pendingFirstHit) {
     const { fp, fh, retAlpha } = pendingFirstHit;
-    const firstHitIsTarget = isTargetBlock(sim.targetGids, fh);
+    const isEnemyHit = Boolean(fh?.isEnemy);
+    const firstHitIsTarget = !isEnemyHit && isTargetBlock(sim.targetGids, fh);
     ctx.save();
     ctx.globalAlpha = retAlpha;
+    if (isEnemyHit && fh.interceptPoint && fh.enemy) {
+      ctx.save();
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = fh.enemy.def?.glow || '#ff78b8';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(fh.interceptPoint.x, fh.interceptPoint.y, fh.enemy.r + 3, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
     const pr = 13 + Math.sin(t * 6) * 2.5;
-    ctx.strokeStyle = firstHitIsTarget ? '#ffe566' : '#ffd23f'; ctx.lineWidth = 3;
+    ctx.strokeStyle = isEnemyHit ? '#ff78b8' : (firstHitIsTarget ? '#ffe566' : '#ffd23f'); ctx.lineWidth = 3;
     ctx.beginPath(); ctx.arc(fp.x, fp.y, pr, 0, Math.PI * 2); ctx.stroke();
-    ctx.strokeStyle = firstHitIsTarget ? '#ff5478' : '#ffd23f';
+    ctx.strokeStyle = isEnemyHit ? '#ffd23f' : (firstHitIsTarget ? '#ff5478' : '#ffd23f');
     ctx.beginPath(); ctx.arc(fp.x, fp.y, pr + 7, t * 2, t * 2 + 1.9); ctx.stroke();
-    const label = `${firstHitIsTarget ? 'TARGET · ' : ''}${fh.def.name}${fh.def.utility ? '' : ` · HP ${Math.max(0, Math.ceil(fh.hp))}${fh.shield ? ` +S${fh.shield}` : ''}`}`;
+    const label = isEnemyHit
+      ? `INTERCEPT · ${fh.name} · HP ${Math.max(0, Math.ceil(fh.hp))}${fh.shield ? ` +S${fh.shield}` : ''}`
+      : `${firstHitIsTarget ? 'TARGET · ' : ''}${fh.def.name}${fh.def.utility ? '' : ` · HP ${Math.max(0, Math.ceil(fh.hp))}${fh.shield ? ` +S${fh.shield}` : ''}`}`;
     ctx.font = '800 15px system-ui';
     const tw = ctx.measureText(label).width + 20;
     const chipX = clamp(fp.x - tw / 2, 8, FIELD_W - tw - 8);
     const chipY = clamp(fp.y - 52, 6, FIELD_H - 40);
     rr(ctx, chipX, chipY, tw, 30, 10);
     ctx.fillStyle = 'rgba(8,4,24,0.88)'; ctx.fill();
-    ctx.strokeStyle = firstHitIsTarget ? '#ff5478' : '#ffd23f'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.strokeStyle = isEnemyHit ? '#ff78b8' : (firstHitIsTarget ? '#ff5478' : '#ffd23f'); ctx.lineWidth = 2; ctx.stroke();
     ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText(label, chipX + tw / 2, chipY + 16);
     ctx.textBaseline = 'alphabetic';
@@ -2350,6 +2544,10 @@ function updateHUD() {
   const blocksStat = $('hud-blocks').parentElement;
   setClass('hud-blocks:target', blocksStat, 'is-target', Boolean(sim.targetGids));
   setClass('hud-blocks:low', blocksStat, 'is-low', sim.phase === 'firing' && remBlocks >= 1 && remBlocks <= 3);
+  const enemiesStat = $('hud-enemies-stat');
+  const hasEnemies = (sim.totalEnemies || 0) > 0;
+  setClass('hud-enemies:hidden', enemiesStat, 'hidden', !hasEnemies);
+  if (hasEnemies) setText('hud-enemies', String(remainingEnemies(sim)));
   const ballsLeft = sim.phase === 'aim' ? sim.pending : sim.pending + sim.balls.length;
   setText('hud-balls', String(ballsLeft));
   const hudScore = sim.phase === 'done' ? scoreForStage(sim.score, sim.result === 'win', activeGameMode()) : sim.score;
@@ -2958,7 +3156,7 @@ function syncMultiplayerChrome() {
       mpBadge.textContent = `● ROOM ${raceRoom.roomCode}`;
       mpBadge.classList.add('is-live');
     } else {
-      mpBadge.textContent = '1–4P · 6 MODES';
+      mpBadge.textContent = '1–4P · 7 MODES';
       mpBadge.classList.remove('is-live');
     }
   }
@@ -3081,7 +3279,7 @@ function renderRaceLobby(room) {
   lockChk.disabled = !isHost;
 
   const isCampaign = room.config.courseMode === 'campaign';
-  const isStageMode = gm !== 'endless-duel' && gm !== 'forge-duel';
+  const isStageMode = gm !== 'endless-duel' && gm !== 'forge-duel' && gm !== 'invasion';
   $('race-level-count-wrap').hidden = !isStageMode;
   $('race-course-mode-wrap').hidden = !isStageMode;
   $('race-start-level-wrap').hidden = !isStageMode || !isCampaign || gm === 'target-hunt';
@@ -3140,6 +3338,7 @@ function renderRaceLobby(room) {
   const n = room.config.levelCount;
   const summaryByMode = {
     race: `First to clear ${n} level${n === 1 ? '' : 's'} wins · ${modeLabel} · Same levels for all (${room.players.length}/${room.maxPlayers}).`,
+    invasion: `10-level demo set with 5 moving alien enemy types · First to clear all 10 sectors wins.`,
     'score-rush': `${n} board${n === 1 ? '' : 's'}, one burst each — highest total score wins · ${modeLabel} · Partial destruction counts.`,
     gauntlet: `${GAUNTLET_LIVES} lives over ${n} boards · ${room.config.budgetPct ?? 75}% burst budget · ${room.config.lockLoadout ? `${room.config.loadoutPreset || 'standard'} loadout locked` : 'free loadout choice'} · Furthest progress wins once everyone is out.`,
     'target-hunt': `Destroy the marked target on ${n} board${n === 1 ? '' : 's'} — first to clear them all wins. Everything else is optional.`,
@@ -3283,6 +3482,7 @@ function renderRaceFinish(room) {
   const winTime = winner?.finishMs != null ? formatRaceTimePrecise(winner.finishMs) : formatRaceTime(room.elapsedMs);
   const subByMode = {
     race: `First to clear ${total} level${total === 1 ? '' : 's'} · Winning time ${winTime}`,
+    invasion: `First to purge all ${total} Invasion sectors · Winning time ${winTime}`,
     'score-rush': `Highest score over ${total} boards · Winning score ${(winner?.score || 0).toLocaleString()} pts`,
     gauntlet: `Furthest progress wins · Winner cleared ${winner?.completedLevels || 0}/${total} boards`,
     'target-hunt': `First to destroy every target · Winning time ${winTime}`,
@@ -4107,6 +4307,7 @@ window.BBB = {
     return { outcome: win ? 'win' : 'lose' };
   },
   startLevel, launchSim, setAim, LEVELS, levelById,
+  INVASION_LEVELS, ENEMY_TYPES, openInvasionHub, startInvasionLevel,
   startSoloMode, openForgeEditor,
   get mode() { return mode; },
   get soloSession() { return soloSession; },

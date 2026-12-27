@@ -13,6 +13,7 @@ export const STATIC_BOARDS = [
   'target-hunt',
   'campaign',
   'forge-duel',
+  'invasion',
 ];
 
 export const BOARD_META = {
@@ -23,6 +24,7 @@ export const BOARD_META = {
   'target-hunt': { label: 'Target Hunt', desc: 'Ranked by targets eliminated then score.' },
   campaign: { label: 'Campaign', desc: `Combined best score across all ${TOTAL_CAMPAIGN_LEVELS} campaign levels.` },
   'forge-duel': { label: 'Forge Duel', desc: 'Highest solo Forge Duel builder score.' },
+  invasion: { label: 'Invasion', desc: 'Combined best score across the 10-level Invasion moving-enemy demo.' },
 };
 
 const MAX_SCORE = 50_000_000;
@@ -95,6 +97,7 @@ function maxClearsForBoard(baseBoard) {
   ) {
     return TOTAL_CAMPAIGN_LEVELS;
   }
+  if (baseBoard === 'invasion') return 10;
   if (baseBoard === 'forge-duel') return 1000;
   return MAX_DEPTH;
 }
@@ -264,6 +267,9 @@ export function formatLeaderboardMetric(baseBoard, entry) {
   }
   if (baseBoard === 'forge-duel') {
     return { primary: `${score.toLocaleString()} pts`, secondary: `${clears} board${clears === 1 ? '' : 's'}` };
+  }
+  if (baseBoard === 'invasion') {
+    return { primary: `${score.toLocaleString()} pts`, secondary: `${clears}/10 cleared · ${stars}★` };
   }
   return { primary: `${score.toLocaleString()} pts`, secondary: `${clears}/${TOTAL_CAMPAIGN_LEVELS} lvls · ${stars}★` };
 }

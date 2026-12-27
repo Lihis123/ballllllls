@@ -1,0 +1,59 @@
+# BALLLLLLLS! — Invasion Mode assets (local AssetGen @ C:\Antigravity\ComfyUI)
+# Run: C:\Antigravity\ComfyUI\assetgen.cmd run C:\Muse\Ballllllls\assets\assetgen-invasion.yaml --json
+project: ballllllls-invasion
+out_dir: ./generated/invasion
+subjects_dir: ./generated/subjects
+assets:
+  # --- 5 Enemy Types + Mini Nova Jelly (icon preset -> RGBA cutout) ---
+  - name: void-strider
+    preset: icon
+    model: qwen-image-2.1-turbo
+    prompt: "sleek hovering alien saucer drone sentinel, glossy dark-indigo armored metallic hull, bright glowing electric-cyan visor eye in center, twin angled stabilizer wing fins, luminous cyan hover thruster ring underneath, glossy 3D-rendered vibrant neon sci-fi game sprite, chunky beveled chrome and translucent crystal glass shell, crisp studio rim lighting, top-down three-quarter view, centered single isolated object on pure solid white background, no text"
+  - name: aegis-scarab
+    preset: icon
+    model: qwen-image-2.1-turbo
+    prompt: "heavy armored cosmic beetle scarab guardian creature, glossy royal-gold and deep sapphire metallic carapace, glowing translucent hexagonal blue energy buckler crest on front, crystalline gold pincers, luminous sapphire core jewel on back, glossy 3D-rendered vibrant neon sci-fi game sprite, chunky beveled chrome and translucent crystal glass shell, crisp studio rim lighting, top-down three-quarter view, centered single isolated object on pure solid white background, no text"
+  - name: rift-wraith
+    preset: icon
+    model: qwen-image-2.1-turbo
+    prompt: "ethereal cosmic phantom wraith creature, floating glossy neon-violet and hot-magenta crystal cloak hood, two fierce glowing cyan-white eyes, swirling translucent purple plasma tendrils underneath, glossy 3D-rendered vibrant neon sci-fi game sprite, chunky beveled crystal glass shell, crisp studio rim lighting, compact centered single isolated object on pure solid white background, no text"
+  - name: nova-jelly
+    preset: icon
+    model: qwen-image-2.1-turbo
+    prompt: "bioluminescent cosmic slime amoeba creature, glossy translucent toxic-emerald and lime crystal gel dome body, two bright glowing neon-green twin nuclei orbs floating visibly inside, cute mischievous glowing eyes, bubbly glowing rim, glossy 3D-rendered vibrant neon sci-fi game sprite, crisp studio rim lighting, compact centered single isolated object on pure solid white background, no text"
+  - name: nova-jelly-mini
+    preset: icon
+    model: qwen-image-2.1-turbo
+    prompt: "tiny energetic baby cosmic slime droplet creature, glossy translucent lime-emerald crystal gel blob with a single bright glowing neon-green nucleus orb inside and wide playful glowing eyes, glossy 3D-rendered vibrant neon sci-fi game sprite, crisp studio rim lighting, compact round centered single isolated object on pure solid white background, no text"
+  - name: ember-imp
+    preset: icon
+    model: qwen-image-2.1-turbo
+    prompt: "fiery cosmic horned plasma imp creature, glossy molten crimson body with curved glowing orange crystal horns, crackling solar flame crest, blazing yellow-hot energy core belly and mischievous glowing grin, glossy 3D-rendered vibrant neon sci-fi game sprite, chunky beveled crystal glass and glowing metal shell, crisp studio rim lighting, compact round centered single isolated object on pure solid white background, no text"
+  # --- Mode Banner & Invasion Backdrop ---
+  - name: invasion-banner
+    preset: concept-art
+    model: flux2-klein-4b
+    prompt: "vibrant neon sci-fi space battle key art in deep purple outer space, glowing orange energy spheres ricocheting into a dramatic cosmic squadron of glowing cyan hovering saucer drones, royal-gold armored scarab beetles, violet phantom wraiths, emerald glowing slime jellies, and fiery horned crimson imps amid shattering crystal cubes, glossy 3D-rendered style, dramatic neon rim lighting, no text"
+  - name: bg-invasion
+    preset: background
+    model: flux2-klein-4b
+    prompt: "deep outer space cosmic rift nebula with dramatic dark crimson-magenta and deep indigo swirling star clouds, faint luminous violet dimensional rifts near outer edges, rich dark calm center for high gameplay contrast, glossy stylized sci-fi space illustration, no characters, no text"
+  # --- Custom Enemy SFX ---
+  - name: sfx-enemy-death
+    preset: sfx
+    model: stable-audio-3
+    prompt: "crisp retro-futuristic sci-fi alien enemy pop and crystalline shatter sound effect, punchy neon synth burst"
+    params:
+      duration: 2.0
+  - name: sfx-enemy-split
+    preset: sfx
+    model: stable-audio-3
+    prompt: "bubbly energetic sci-fi slime mitosis split pop sound effect, playful ascending neon synth bloop"
+    params:
+      duration: 1.8
+  - name: sfx-enemy-phase
+    preset: sfx
+    model: stable-audio-3
+    prompt: "ethereal sci-fi phantom phase-blink shimmer whoosh sound effect, crisp high-tech teleport zip"
+    params:
+      duration: 1.5

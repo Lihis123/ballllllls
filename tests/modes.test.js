@@ -67,7 +67,7 @@ function forgeRowsWith(cells) {
 }
 
 test('game mode registry and preset ids stay in sync with balls.js', () => {
-  assert.deepEqual(GAME_MODES, ['race', 'score-rush', 'gauntlet', 'target-hunt', 'endless-duel', 'forge-duel']);
+  assert.deepEqual(GAME_MODES, ['race', 'score-rush', 'gauntlet', 'target-hunt', 'endless-duel', 'forge-duel', 'invasion']);
   assert.deepEqual(LOADOUT_PRESET_IDS, PRESETS.map((p) => p.id));
 });
 
@@ -546,6 +546,29 @@ test('resolveMidBurstRetry handles gauntlet, endless, score-rush, forge-duel, an
   assert.equal(resolveMidBurstRetry({ gameMode: 'campaign', phase: 'firing' }), 'reset');
   assert.equal(resolveMidBurstRetry({ gameMode: 'race', phase: 'firing' }), 'reset-count-attempt');
   assert.equal(resolveMidBurstRetry({ gameMode: 'target-hunt', phase: 'firing' }), 'reset-count-attempt');
+});
+
+test('invasion mode: solo stages, roomLogic progression, and spectate validation', () => {
+  assert.deepEqual(buildSoloStages('invasion'), [201, 202, 203, 204, 205, 206, 207, 208, 209, 210]);
+  const { room, ps, started } = setupRoom('invasion', { players: 2, levelCount: 10 });
+  assert.equal(started.ok, true);
+  assert.equal(room.race.levelIds.length, 10);
+  assert.equal(room.race.levelIds[0], 201);
+  assert.equal(room.race.levelIds[9], 210);
+
+  // Fail retries without advancing
+  const fail = recordAttemptResult(room, ps[0].id, { stageIndex: 0, outcome: 'failed', score: 200 }, 2000);
+  assert.equal(fail.advanced, false);
+  assert.equal(ps[0].completedLevels, 0);
+
+  // Spectate rejects campaign ids for invasion rooms, accepts 201..210
+  assert.equal(sanitizeSpectateMessage(room, ps[0], {
+    kind: 'attempt', gameMode: 'invasion', levelId: 1, loadoutQueue: ['standard'],
+  }), null);
+  const okSpec = sanitizeSpectateMessage(room, ps[0], {
+    kind: 'attempt', gameMode: 'invasion', levelId: 201, loadoutQueue: ['standard'], aimAngle: 5, speed: 1,
+  });
+  assert.equal(okSpec?.levelId, 201);
 });
 
 test('validateForgeBoard rejects locked blocks without a key block', () => {

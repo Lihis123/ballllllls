@@ -20,6 +20,8 @@ import {
   drawTargetUnderlay,
   drawTargetOverlay,
 } from '../src/render/targetBeacon.js';
+import { drawEnemyPaths, drawEnemies } from '../src/render/enemies.js';
+import { ENEMY_MAP } from '../src/enemies.js';
 import { SHAPES } from '../src/shapes.js';
 import { SHOOTER } from '../src/engine.js';
 
@@ -267,4 +269,71 @@ test('drawTargetUnderlay and drawTargetOverlay: balance save/restore across vari
   drawTargetOverlay(c3, [{ b: b1, sc: 1 }], 0.25, { reducedMotion: true });
   assert.equal(c3.state.saveCount, c3.state.restoreCount);
   assert.equal(c3.state.strokeCount, 4);
+});
+
+test('drawEnemyPaths and drawEnemies balance save/restore across all 5 enemy types', () => {
+  const makeMockCtx = () => {
+    const state = { saveCount: 0, restoreCount: 0 };
+    const noop = () => {};
+    return {
+      state,
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over',
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      lineDashOffset: 0,
+      font: '',
+      textAlign: 'center',
+      textBaseline: 'middle',
+      save() { state.saveCount++; },
+      restore() { state.restoreCount++; },
+      translate: noop,
+      rotate: noop,
+      scale: noop,
+      setLineDash: noop,
+      beginPath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      arc: noop,
+      arcTo: noop,
+      ellipse: noop,
+      closePath: noop,
+      quadraticCurveTo: noop,
+      fill: noop,
+      stroke: noop,
+      fillText: noop,
+      drawImage: noop,
+      createRadialGradient: () => ({ addColorStop: noop }),
+    };
+  };
+  const enemies = Object.values(ENEMY_MAP).map((def, idx) => ({
+    uid: idx + 1,
+    typeId: def.id,
+    def,
+    isMini: false,
+    x: 200 + idx * 60,
+    y: 420,
+    startX: 200 + idx * 60,
+    startY: 420,
+    vx: 100,
+    vy: 0,
+    r: def.r,
+    hp: def.hp,
+    shield: def.shield || 0,
+    motion: def.motion,
+    alive: true,
+    flashT: idx === 0 ? 0.1 : 0,
+    wobbleT: idx === 1 ? 0.1 : 0,
+    burnT: idx === 2 ? 1 : 0,
+    chillT: idx === 3 ? 1 : 0,
+    poisonT: idx === 4 ? 1 : 0,
+    pulsePhase: 0,
+  }));
+  const ctx = makeMockCtx();
+  drawEnemyPaths(ctx, enemies, 0.5, { aiming: true });
+  drawEnemies(ctx, enemies, 0.5, 0.5, null, 2, { reducedMotion: false, lowQuality: false });
+  assert.equal(ctx.state.saveCount, ctx.state.restoreCount);
 });

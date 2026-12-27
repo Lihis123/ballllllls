@@ -3,7 +3,10 @@
 // and node tests. Mode ids mirror GAME_MODES in src/net/protocol.js.
 import { BLOCK_MAP } from './blocks.js';
 import { LEVELS } from './levels.js';
+import { INVASION_LEVELS, invasionLevelById, isInvasionLevelId } from './invasionLevels.js';
 import { buildRaceLevelIds, buildTargetLevelIds, pickSeededIds } from './net/protocol.js';
+
+export { INVASION_LEVELS, invasionLevelById, isInvasionLevelId };
 
 export const SCORE_RUSH_CLEAR_BONUS = 1000;
 export const GAUNTLET_LIVES = 3;
@@ -79,6 +82,8 @@ export function buildSoloStages(gameMode, { levelCount = 5, seed = 1, startLevel
       return buildRaceLevelIds({ levelCount, courseMode: 'campaign', startLevel, seed });
     case 'target-hunt':
       return buildTargetLevelIds({ levelCount, seed, targetLevelIds: targetLevelIds() });
+    case 'invasion':
+      return INVASION_LEVELS.map((l) => l.id);
     default:
       return [];
   }
@@ -232,6 +237,7 @@ export function resolveMidBurstRetry({
   if (gameMode === 'gauntlet' && lives <= 0) return 'blocked';
   if (resultShown) {
     if (gameMode === 'campaign') return 'reset';
+    if (gameMode === 'invasion') return 'reset';
     if (simResult === 'win') return 'blocked';
     if (gameMode === 'endless' || gameMode === 'endless-duel' || gameMode === 'score-rush') return 'blocked';
     if (gameMode === 'forge-duel' && !provingForge && stageAttempts >= FORGE_MAX_ATTEMPTS) return 'blocked';
@@ -240,7 +246,7 @@ export function resolveMidBurstRetry({
   if (phase === 'aim') return 'reset';
   if (phase === 'done' && simResult === 'win') return 'flush-win';
   if (gameMode === 'campaign') return 'reset';
-  if (gameMode === 'race' || gameMode === 'target-hunt' || (gameMode === 'forge-duel' && provingForge)) {
+  if (gameMode === 'race' || gameMode === 'target-hunt' || gameMode === 'invasion' || (gameMode === 'forge-duel' && provingForge)) {
     return 'reset-count-attempt';
   }
   if (gameMode === 'gauntlet') {
