@@ -50,25 +50,30 @@
     <div id="spectate-banner" class="hidden"><span id="spectate-label">SPECTATING</span><button id="btn-spectate-exit" type="button">✕ EXIT</button></div>
   </main>
 
-  <!-- Burst loadout (always displayed and open in-game) -->
-  <aside id="loadout" class="hidden" aria-label="Burst loadout">
-    <div class="loadout-head">
-      <span class="loadout-title">🎱 LOADOUT</span>
-      <span id="loadout-budget" class="loadout-budget"></span>
-      <span id="loadout-hint" class="loadout-hint">Pick up to 3 · auto-mixes 1→2→3</span>
-    </div>
-    <div id="loadout-rows" class="loadout-rows"></div>
-    <div id="loadout-desc" class="loadout-desc"></div>
-  </aside>
+  <!-- Unified bottom dock: burst loadout + launch/retry actions -->
+  <div id="bottom-dock" class="hidden">
+    <aside id="loadout" aria-label="Burst loadout">
+      <div class="loadout-head">
+        <span class="loadout-title">🎱 LOADOUT</span>
+        <span id="loadout-budget" class="loadout-budget"></span>
+        <span id="loadout-hint" class="loadout-hint">Pick up to 3 · auto-mixes 1→2→3</span>
+      </div>
+      <div id="loadout-rows" class="loadout-rows"></div>
+      <div id="loadout-desc" class="loadout-desc"></div>
+    </aside>
 
-  <!-- Aim / fire controls -->
-  <footer id="controls" class="hidden">
-    <button id="aim-left" class="ctl-btn" aria-label="Aim left">−</button>
-    <input id="aim-slider" type="range" min="-90" max="90" step="0.5" value="0" aria-label="Aim angle">
-    <button id="aim-right" class="ctl-btn" aria-label="Aim right">+</button>
-    <button id="btn-launch">LAUNCH BURST</button>
-    <button id="btn-retry" class="ctl-btn" aria-label="Retry level">↻</button>
-  </footer>
+    <footer id="controls" aria-label="Burst actions">
+      <button id="btn-launch" type="button">
+        <span class="launch-label"><span aria-hidden="true">▶ </span>LAUNCH BURST</span>
+        <kbd class="key-hint" aria-hidden="true">Space</kbd>
+      </button>
+      <button id="btn-retry" type="button" class="ctl-btn retry-btn" aria-label="Retry level" title="Retry level (R)">
+        <span class="retry-ico" aria-hidden="true">↻</span>
+        <span class="retry-label">RETRY</span>
+        <kbd class="key-hint" aria-hidden="true">R</kbd>
+      </button>
+    </footer>
+  </div>
 
   <!-- MENU -->
   <section id="screen-menu" class="screen">
@@ -141,7 +146,7 @@
       <div class="howto">
         <div class="howto-card">
           <h3>The one rule</h3>
-          <p>You get <b>exactly one burst</b> per level. Aim with a drag (or the slider / arrow keys), watch the dotted aim guide, then hit <b>LAUNCH BURST</b>. Balls bounce off walls and blocks at direct angles. Destroy <b>every destructible block</b> — if one survives when the balls drain, the level fails.</p>
+          <p>You get <b>exactly one burst</b> per level. Aim by dragging on the field (or using the arrow keys), watch the dotted aim guide, then hit <b>LAUNCH BURST</b>. Balls bounce off walls and blocks at direct angles. Destroy <b>every destructible block</b> — if one survives when the balls drain, the level fails.</p>
         </div>
         <div class="howto-card">
           <h3>Pick your balls</h3>

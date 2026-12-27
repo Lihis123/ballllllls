@@ -766,6 +766,7 @@ function syncFpsHudVisibility() {
 }
 function showGameUI(on) {
   $('hud').classList.toggle('hidden', !on);
+  $('bottom-dock').classList.toggle('hidden', !on);
   $('controls').classList.toggle('hidden', !on || spectating);
   $('loadout').classList.toggle('hidden', !on);
   $('race-bar').classList.toggle('hidden', !(on && mode === 'race' && raceRoom));
@@ -789,7 +790,7 @@ reducedMotionQuery?.addEventListener?.('change', syncMenuVideo);
 const OVERLAY_SCREEN_IDS = ['screen-menu', 'screen-modes', 'screen-forge', 'screen-levels', 'screen-how', 'screen-blocks', 'screen-pause', 'screen-settings', 'screen-result'];
 function syncBackgroundInert() {
   const overlayOpen = OVERLAY_SCREEN_IDS.some(id => !$(id)?.classList.contains('hidden'));
-  for (const id of ['hud', 'stage', 'loadout', 'controls']) {
+  for (const id of ['hud', 'stage', 'bottom-dock', 'loadout', 'controls']) {
     const el = $(id);
     if (el) el.inert = overlayOpen;
   }
@@ -820,12 +821,6 @@ function setAim(deg) {
   const deltaAim = Math.abs(aimAngle - prevAim);
   if (deltaAim > 0.05) launcherAimCharge = Math.min(1, launcherAimCharge + deltaAim * 0.06 + 0.14);
   if (sim && sim.phase === 'firing') return;
-  const slider = $('aim-slider');
-  slider.value = aimAngle;
-  const pct = ((aimAngle + MAX_AIM_DEG) / (MAX_AIM_DEG * 2)) * 100;
-  slider.style.setProperty('--slider-pct', `${pct.toFixed(1)}%`);
-  const absDeg = Math.round(Math.abs(aimAngle));
-  slider.setAttribute('aria-valuetext', absDeg === 0 ? 'Straight up' : `${absDeg}° ${aimAngle < 0 ? 'left' : 'right'}`);
   if (!spectateInternalAim) streamSpectateAim(aimAngle);
 }
 function syncAimUI() { setAim(aimAngle); }
@@ -964,9 +959,6 @@ function aimFromPointer(e) {
   if (Math.hypot(p.x - SHOOTER.x, p.y - SHOOTER.y) < 70) return;
   setAim((Math.atan2(p.x - SHOOTER.x, -(p.y - SHOOTER.y)) * 180) / Math.PI);
 }
-$('aim-slider').addEventListener('input', e => setAim(+e.target.value));
-$('aim-left').addEventListener('click', () => setAim(aimAngle - 2));
-$('aim-right').addEventListener('click', () => setAim(aimAngle + 2));
 function launchSim() {
   AudioSys.ensure();
   if (spectating) return;
@@ -1102,7 +1094,7 @@ window.addEventListener('keydown', e => {
       launchSim();
     }
   } else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
-    if (document.activeElement === $('aim-slider') || document.activeElement?.closest?.('[role="tablist"]')) return;
+    if (document.activeElement?.closest?.('[role="tablist"]')) return;
     e.preventDefault();
     setAim(aimAngle + (e.code === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? 5 : 1));
   } else if (e.code === 'KeyR' && screen === 'game') {
