@@ -153,7 +153,7 @@ test('forge validation: budget, minimums, objectives, burst sizing', () => {
   const valid = validateForgeBoard(forgeRowsWith([[0, 4, 8], [5, 0, 1], [5, 8, 1]]));
   assert.equal(valid.ok, true, valid.errors.join(' '));
   assert.equal(valid.hpTotal, 14);
-  assert.equal(valid.burst, Math.ceil(14 * 0.9) + 10);
+  assert.equal(valid.burst, Math.ceil(14 * 0.55) + 8);
 
   const over = validateForgeBoard(forgeRowsWith([[0, 0, 8], [0, 1, 8], [0, 2, 8], [0, 3, 8], [0, 4, 8], [0, 5, 8]]));
   assert.equal(over.ok, false);

@@ -227,16 +227,15 @@ test('swarm: small fast ball keeps its speed through flight', () => {
   const sim = createSimulation(lvl(['. . . . 1 . . . .'], 2), { seed: 1, loadout: 'swarm' });
   const ball = firstBall(sim);
   assert.equal(ball.r, 6);
-  assert.equal(ball.speedFactor, 1.25);
-  assert.ok(Math.abs(Math.hypot(ball.vx, ball.vy) - BALL_SPEED * 1.25) < 1);
+  assert.equal(ball.speedFactor, 1.28);
+  assert.ok(Math.abs(Math.hypot(ball.vx, ball.vy) - BALL_SPEED * 1.28) < 1);
   stepN(sim, 1 / 240, 120);
   assert.ok(!ball.dead);
-  assert.ok(Math.abs(Math.hypot(ball.vx, ball.vy) - BALL_SPEED * 1.25) < 1, 'speed preserved');
+  assert.ok(Math.abs(Math.hypot(ball.vx, ball.vy) - BALL_SPEED * 1.28) < 1, 'speed preserved');
 });
 
-test('piercer: phases through 4 blocks dealing 2 dmg each, bounces off the 5th', () => {
+test('piercer: phases through 3 blocks dealing 2 dmg each, bounces off the 4th', () => {
   const sim = createSimulation(lvl([
-    '. . . . 4 . . . .',
     '. . . . 4 . . . .',
     '. . . . 4 . . . .',
     '. . . . 4 . . . .',
@@ -244,30 +243,31 @@ test('piercer: phases through 4 blocks dealing 2 dmg each, bounces off the 5th',
   ], 2), { seed: 1, allocation: { piercer: 1 } });
   const bricks = sim.blocks.filter(b => b.alive);
   const ball = firstBall(sim);
-  assert.equal(ball.pierceLimit, 4);
+  assert.equal(ball.pierceLimit, 3);
   assert.equal(ball.dmgBonus, 1);
   const bottom = bricks[bricks.length - 1];
   fireAt(ball, bottom, 26);
-  let bouncedOffFifth = false;
-  for (let i = 0; i < 600 && !bouncedOffFifth; i++) {
+  let bouncedOffFourth = false;
+  for (let i = 0; i < 600 && !bouncedOffFourth; i++) {
     stepSimulation(sim, 1 / 240);
-    if (ball.bounces >= 1 && ball.vy > 0) bouncedOffFifth = true;
+    if (ball.bounces >= 1 && ball.vy > 0) bouncedOffFourth = true;
   }
-  assert.ok(bouncedOffFifth, 'piercer eventually bounces (5th block)');
-  assert.equal(ball.pierced.size, 4);
+  assert.ok(bouncedOffFourth, 'piercer eventually bounces (4th block)');
+  assert.equal(ball.pierced.size, 3);
   for (const b of bricks) assert.equal(b.hp, 1, `brick row${b.row} hp`);
 });
 
-test('explosive: first 2 hits detonate neighbours, 3rd hit does not', () => {
+test('explosive: first 2 hits detonate (3 total dmg to struck target), 3rd hit does not', () => {
   const sim = createSimulation(lvl([
     '. . . . . . 1 1 1',
-    '. . 1 1 1 . . . .',
+    '. . 1 4 1 . . . .',
     '1 1 . . . . . . .',
   ], 3), { seed: 1, allocation: { explosive: 1 } });
   const ball = firstBall(sim);
   const target = sim.blocks.find(b => b.row === 1 && b.col === 3);
   fireAt(ball, target);
   stepN(sim, 1 / 240, 40);
+  assert.equal(target.alive, false, '3HP struck brick killed by 1 direct + 2 self blast');
   assert.equal(ball.explosionUsed, false);
   assert.equal(ball.explosionsLeft, 1);
   assert.ok(sim.events.some(e => e.kind === 'ballExplode'));
@@ -354,7 +354,7 @@ test('gate clone preserves ball type and spent one-shot effects', () => {
   assert.ok(sim.balls.some(b => b.id !== ball.id && b.typeId === 'heavy' && b.r === 12), 'heavy clone exists');
 });
 
-test('explosive: full 3 damage within 145px with no falloff (incl. diagonals)', () => {
+test('explosive: 3 dmg to struck & adjacent blocks, 1 dmg to outer ring within 145px', () => {
   const sim = createSimulation(lvl([
     '. . . 4 4 4 . . .',
     '. . . 4 4 4 . . .',
@@ -364,14 +364,20 @@ test('explosive: full 3 damage within 145px with no falloff (incl. diagonals)', 
   const ball = firstBall(sim);
   fireAt(ball, center);
   stepN(sim, 1 / 240, 40);
-  // Every orthogonal and diagonal neighbour (80px / 113px <= 145px) takes full 3 damage and dies.
+  assert.equal(center.alive, false, 'struck 3HP brick killed by 1 direct + 2 self blast');
   for (const b of sim.blocks) {
     if (b === center) continue;
-    assert.equal(b.alive, false, `neighbour r${b.row}c${b.col} killed by full 3 AoE`);
+    const isDiag = b.row !== center.row && b.col !== center.col;
+    if (isDiag) {
+      assert.equal(b.alive, true, `diagonal r${b.row}c${b.col} survives outer ring`);
+      assert.equal(b.hp, 2, `diagonal r${b.row}c${b.col} took 1 outer-ring dmg`);
+    } else {
+      assert.equal(b.alive, false, `orthogonal neighbour r${b.row}c${b.col} killed by 3 dmg`);
+    }
   }
 });
 
-test('frost: chills struck block and neighbours within 155px for 6s', () => {
+test('frost: chills struck block and neighbours within 155px for 6s and shatters for 1 dmg on death', () => {
   const sim = createSimulation(lvl([
     '. . . 4 4 4 . . .',
     '. . . 4 4 4 . . .',
@@ -384,9 +390,16 @@ test('frost: chills struck block and neighbours within 155px for 6s', () => {
   assert.equal(ball.maxLife, 13);
   fireAt(ball, target);
   stepN(sim, 1 / 240, 40);
-  assert.ok(target.chillT > 5 && target.chillBonus === 2);
-  assert.ok(ortho.chillT > 5 && ortho.chillBonus === 2, 'orthogonal neighbour chilled');
-  assert.ok(diag.chillT > 5 && diag.chillBonus === 2, 'diagonal neighbour chilled');
+  assert.ok(target.chillT > 5 && target.chillBonus === 2 && target.chillShatter === 1);
+  assert.ok(ortho.chillT > 5 && ortho.chillBonus === 2 && ortho.chillShatter === 1, 'orthogonal neighbour chilled');
+  assert.ok(diag.chillT > 5 && diag.chillBonus === 2 && diag.chillShatter === 1, 'diagonal neighbour chilled');
+
+  // Verify shatter deals strictly 1 dmg to orthogonal neighbours (no double-dip).
+  damageBlock(sim, target, 10, { kind: 'hit' });
+  assert.equal(target.alive, false);
+  stepN(sim, 1 / 60, 1);
+  assert.ok(sim.events.some(e => e.kind === 'shatter'), 'shatter event emitted');
+  assert.equal(ortho.hp, 2, 'orthogonal neighbour took strictly 1 shatter dmg from 3 HP');
 });
 
 test('ember: splashes non-stacking burn onto adjacent blocks', () => {
@@ -399,9 +412,9 @@ test('ember: splashes non-stacking burn onto adjacent blocks', () => {
   const ball = firstBall(sim);
   fireAt(ball, mid);
   stepN(sim, 1 / 240, 40);
-  assert.ok(mid.burnT > 0 && mid.burnDps === 1.5, 'struck block ignited');
-  assert.ok(left.burnT > 0 && left.burnDps === 0.85, 'left neighbour splashed');
-  assert.ok(right.burnT > 0 && right.burnDps === 0.85, 'right neighbour splashed');
+  assert.ok(mid.burnT > 0 && mid.burnDps === 1.3, 'struck block ignited');
+  assert.ok(left.burnT > 0 && left.burnDps === 0.7, 'left neighbour splashed');
+  assert.ok(right.burnT > 0 && right.burnDps === 0.7, 'right neighbour splashed');
 });
 
 test('ember: burn stacks on repeated hits up to maxDps', () => {
@@ -410,13 +423,13 @@ test('ember: burn stacks on repeated hits up to maxDps', () => {
   const b1 = firstBall(sim);
   fireAt(b1, diamond);
   stepN(sim, 1 / 240, 40);
-  assert.equal(diamond.burnDps, 1.5);
+  assert.equal(diamond.burnDps, 1.3);
   fireAt(b1, diamond);
   stepN(sim, 1 / 240, 40);
-  assert.equal(diamond.burnDps, 3.0);
+  assert.equal(diamond.burnDps, 2.6);
   fireAt(b1, diamond);
   stepN(sim, 1 / 240, 40);
-  assert.equal(diamond.burnDps, 3.5, 'burn capped at maxDps');
+  assert.equal(diamond.burnDps, 3.0, 'burn capped at maxDps');
 });
 
 test('heart block appends standard balls to the tail of a typed queue', () => {
@@ -453,7 +466,7 @@ test('preview mirrors a piercer first ball: no bounce points on pierced blocks, 
   const pierced = previewTrajectory(sim.blocks, 0, 10, info, { ballType: 'piercer' });
   const standard = previewTrajectory(sim.blocks, 0, 10, {}, {});
   assert.ok(info.firstHit && info.firstHit.gid === 4);
-  assert.ok(pierced[1].y < 300, `piercer first bounce high up: y=${pierced[1].y}`);
+  assert.ok(pierced[1].y < 380, `piercer first bounce high up (after piercing 3): y=${pierced[1].y}`);
   assert.ok(standard[1].y > 500, `standard first bounce at bottom brick: y=${standard[1].y}`);
 
   const lockedSim = createSimulation(lvl(['85 . . . 86 . . . .'], 2), { seed: 1 });

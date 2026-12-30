@@ -166,7 +166,7 @@ export function forgeObjectiveMet(rows, objectiveIndex = 0) {
 
 //burst mirrors generateEndless: generous relative to total HP so boards
 // built inside the HP budget stay beatable.
-export const forgeBurstForHp = (hpTotal) => Math.max(12, Math.ceil((Number(hpTotal) || 0) * 0.9) + 10);
+export const forgeBurstForHp = (hpTotal) => Math.max(10, Math.ceil((Number(hpTotal) || 0) * 0.55) + 8);
 
 export function validateForgeBoard(rows, { objectiveIndex = null } = {}) {
   const errors = [];

@@ -374,15 +374,18 @@ test('spatial grid handles Splitter Armor spawned blocks cleanly', () => {
   void ball;
 });
 
-test('generateEndless tightens burst with depth while staying bounded', () => {
+test('generateEndless scales difficulty with depth while staying bounded and deterministic', () => {
   const d1 = generateEndless(42, 1);
+  const d1b = generateEndless(42, 1);
   const d5 = generateEndless(42, 5);
   const d15 = generateEndless(42, 15);
-  assert.deepEqual(d1.rows, d5.rows, 'same seed produces identical rows');
-  assert.ok(d1.burst >= 12 && d1.burst <= 80);
-  assert.ok(d5.burst <= d1.burst, `depth 5 burst (${d5.burst}) <= depth 1 (${d1.burst})`);
-  assert.ok(d15.burst <= d5.burst, `depth 15 burst (${d15.burst}) <= depth 5 (${d5.burst})`);
-  assert.ok(d15.burst >= 12, `depth 15 burst (${d15.burst}) >= 12`);
+  assert.deepEqual(d1.rows, d1b.rows, 'same seed and depth produce identical rows');
+  assert.equal(d1.burst, d1b.burst, 'same seed and depth produce identical burst');
+  for (const lvl of [d1, d5, d15]) {
+    assert.ok(lvl.burst >= 10 && lvl.burst <= 64, `depth burst bounded: ${lvl.burst}`);
+  }
+  assert.notDeepEqual(d1.rows, d15.rows, 'deeper Endless levels scale block composition');
+  assert.deepEqual(generateEndless(42, 15).rows, d15.rows, 'depth 15 deterministic');
 });
 
 test('soak: random angles never crash, NaN, or hang on any campaign level', () => {

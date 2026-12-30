@@ -73,7 +73,7 @@ function makeBlockInstance(sim, gid, col, row) {
     alive: true, utility: !!def.utility, locked: !!def.fx.locked, armor: def.fx.armor || 0,
     spawned: false,
     burnT: 0, burnDps: 0, poisonT: 0, poisonDps: 0, acidT: 0, acidDps: 0,
-    chillT: 0, chillBonus: 0, lastHitT: -99, hitCount: 0, spongeHits: 0, cycleIdx: 0,
+    chillT: 0, chillBonus: 0, chillShatter: 0, lastHitT: -99, hitCount: 0, spongeHits: 0, cycleIdx: 0,
     flashT: 0, pulsePhase: (sim.nextUid % 7) * 0.31,
     nextPulseAt: def.fx.timedPulse ? def.fx.timedPulse.every + (sim.nextUid % 5) * 0.4 : Infinity,
     disabled: false, faceSeed: sim.rng(),
@@ -481,7 +481,7 @@ export function damageEnemy(sim, enemy, rawDmg, opts = {}) {
   return dmg;
 }
 
-function triggerExplosion(sim, x, y, spec, originBlock) {
+function triggerExplosion(sim, x, y, spec, originBlock, originEnemy = null) {
   const r = spec.r || 0;
   ev(sim, { kind: 'explode', x, y, r: r || 120, pagemode: spec.mode });
   const hurt = (b, dmg) => {
@@ -530,7 +530,7 @@ function triggerExplosion(sim, x, y, spec, originBlock) {
     const band = CELL * 0.65;
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
-      if (!e.alive) continue;
+      if (!e.alive || e === originEnemy) continue;
       if (spec.mode === 'row' && originBlock) {
         if (Math.abs(e.y - originBlock.cy) <= band + e.r) damageEnemy(sim, e, spec.dmg, { kind: 'explosion' });
       } else if (spec.mode === 'col' && originBlock) {
@@ -566,6 +566,10 @@ function applyDeathEffects(sim, entry) {
     ev(sim, { kind: 'unlock', x: block.cx, y: block.cy });
   }
   if (block.disabled) return; // EMP'd blocks die quietly
+  if (block.chillT > 0 && block.chillShatter > 0) {
+    neighboursOf(sim, block).forEach(b => damageBlock(sim, b, block.chillShatter, { kind: 'shatter' }));
+    ev(sim, { kind: 'shatter', x: block.cx, y: block.cy });
+  }
   const inVx = entry.vx || (sourceBall ? sourceBall.vx : 0);
   const inVy = entry.vy || (sourceBall ? sourceBall.vy : -BALL_SPEED);
   if (fx.explode) triggerExplosion(sim, block.cx, block.cy, fx.explode, block);
@@ -838,6 +842,7 @@ function applyBallOnHit(sim, block, ball) {
     const applyChill = target => {
       target.chillT = Math.max(target.chillT || 0, ball.chillOnHit.dur);
       target.chillBonus = Math.max(target.chillBonus || 0, ball.chillOnHit.bonus || 0);
+      if (ball.chillOnHit.shatterDmg) target.chillShatter = Math.max(target.chillShatter || 0, ball.chillOnHit.shatterDmg);
     };
     applyChill(block);
     if (ball.chillOnHit.r) {
@@ -856,7 +861,10 @@ function applyBallOnHit(sim, block, ball) {
           if (!e.alive) continue;
           const dx = e.x - block.cx, dy = e.y - block.cy;
           const reach = cr + e.r * 0.5;
-          if (dx * dx + dy * dy <= reach * reach) applyChill(e);
+          if (dx * dx + dy * dy <= reach * reach) {
+            e.chillT = Math.max(e.chillT || 0, ball.chillOnHit.dur);
+            e.chillBonus = Math.max(e.chillBonus || 0, ball.chillOnHit.bonus || 0);
+          }
         }
       }
     }
@@ -905,6 +913,9 @@ function applyBallOnHit(sim, block, ball) {
     ball.explosionsLeft--;
     if (ball.explosionsLeft <= 0) ball.explosionUsed = true;
     ev(sim, { kind: 'ballExplode', x: block.cx, y: block.cy });
+    if (ball.explodeOnHit.selfDmg > 0 && block.alive) {
+      damageBlock(sim, block, ball.explodeOnHit.selfDmg, { kind: 'explosion' });
+    }
     triggerExplosion(sim, block.cx, block.cy,
       { r: ball.explodeOnHit.r, dmg: ball.explodeOnHit.dmg, mode: 'radius', noFalloff: !!ball.explodeOnHit.noFalloff }, block);
   }
@@ -990,8 +1001,11 @@ function applyBallOnHitEnemy(sim, enemy, ball) {
     ball.explosionsLeft--;
     if (ball.explosionsLeft <= 0) ball.explosionUsed = true;
     ev(sim, { kind: 'ballExplode', x: enemy.x, y: enemy.y });
+    if (ball.explodeOnHit.selfDmg > 0 && enemy.alive) {
+      damageEnemy(sim, enemy, ball.explodeOnHit.selfDmg, { kind: 'explosion' });
+    }
     triggerExplosion(sim, enemy.x, enemy.y,
-      { r: ball.explodeOnHit.r, dmg: ball.explodeOnHit.dmg, mode: 'radius', noFalloff: !!ball.explodeOnHit.noFalloff }, null);
+      { r: ball.explodeOnHit.r, dmg: ball.explodeOnHit.dmg, mode: 'radius', noFalloff: !!ball.explodeOnHit.noFalloff }, null, enemy);
   }
   if (ball.splitOnHit && !ball.splitUsed) {
     ball.splitUsed = true;
@@ -1315,7 +1329,8 @@ function stepBall(sim, ball, h) {
       if ((ball.pierceLimit || 0) > 0 && !ball.pierced.has(e.uid) && ball.pierced.size < ball.pierceLimit && !(e.shield > 0)) {
         ball.pierced.add(e.uid);
         if (ball.phaseThrough) ball.phaseThrough.add(e.uid);
-        damageEnemy(sim, e, 1 + (ball.dmgBonus || 0), { kind: 'hit', sourceBall: ball, vx: preVx, vy: preVy });
+        const enemyDmgBonus = ball.armorPierce ? Math.min(1, ball.dmgBonus || 0) : (ball.dmgBonus || 0);
+      damageEnemy(sim, e, 1 + enemyDmgBonus, { kind: 'hit', sourceBall: ball, vx: preVx, vy: preVy });
         applyBallOnHitEnemy(sim, e, ball);
         tryEnemyBlink(sim, e);
         processDeaths(sim);
@@ -1341,7 +1356,8 @@ function stepBall(sim, ball, h) {
       ball.bounces++;
       ball.justBounced = true;
       if (ball.bounces > 260) { ball.dead = true; ev(sim, { kind: 'ballFade', x: ball.x, y: ball.y }); break; }
-      damageEnemy(sim, e, 1 + (ball.dmgBonus || 0), { kind: 'hit', sourceBall: ball, vx: preVx, vy: preVy });
+      const enemyDmgBonus = ball.armorPierce ? Math.min(1, ball.dmgBonus || 0) : (ball.dmgBonus || 0);
+      damageEnemy(sim, e, 1 + enemyDmgBonus, { kind: 'hit', sourceBall: ball, vx: preVx, vy: preVy });
       applyBallOnHitEnemy(sim, e, ball);
       tryEnemyBlink(sim, e);
       processDeaths(sim);
@@ -1549,7 +1565,7 @@ function tickStatusesAndPulses(sim, dt) {
   for (const b of sim.blocks) {
     if (!b.alive) continue;
     if (b.flashT > 0) b.flashT -= dt;
-    if (b.chillT > 0) b.chillT -= dt;
+    if (b.chillT > 0) { b.chillT -= dt; if (b.chillT <= 0) b.chillShatter = 0; }
     let dps = 0;
     if (b.burnT > 0) { b.burnT -= dt; dps += b.burnDps; }
     if (b.poisonT > 0) { b.poisonT -= dt; dps += b.poisonDps; }

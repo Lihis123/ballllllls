@@ -336,6 +336,36 @@ test('Ember direct hit on moving enemy uses reduced thermal shedding duration an
   assert.equal(scarab.burnT, 0, 'shielded scarab must resist Ember ignition');
 });
 
+test('Heavy deals 2 dmg vs moving enemies (3 vs shields) and Explosive deals 3 total without double-hit', () => {
+  const simScarab = createSimulation(
+    makeTestLevel({ burst: 2, enemies: [{ type: 'aegis_beetle', x: 360, y: 520, rx: 0, ry: 0 }] }),
+    { seed: 1, loadout: ['heavy'] },
+  );
+  const scarab = simScarab.enemies[0];
+  launch(simScarab, 0);
+  for (let i = 0; i < 60 && scarab.shield === scarab.maxShield; i++) stepSimulation(simScarab, 1 / 60);
+  assert.equal(scarab.shield, 1, 'heavy 2 * 1.5 = 3 shield dmg vs 4-shield scarab');
+  assert.equal(scarab.hp, scarab.maxHp, 'no overflow HP dmg on first hit');
+
+  const simStrider = createSimulation(
+    makeTestLevel({ burst: 2, enemies: [{ type: 'drifter', x: 360, y: 520, minX: 360, maxX: 360, speed: 0, hp: 10 }] }),
+    { seed: 1, loadout: ['heavy'] },
+  );
+  const strider = simStrider.enemies[0];
+  launch(simStrider, 0);
+  for (let i = 0; i < 60 && strider.hp === 10; i++) stepSimulation(simStrider, 1 / 60);
+  assert.equal(strider.hp, 8, 'heavy deals 2 dmg to unarmored/unshielded moving enemy');
+
+  const simExp = createSimulation(
+    makeTestLevel({ burst: 2, enemies: [{ type: 'drifter', x: 360, y: 520, minX: 360, maxX: 360, speed: 0, hp: 10 }] }),
+    { seed: 1, loadout: ['explosive'] },
+  );
+  const expTarget = simExp.enemies[0];
+  launch(simExp, 0);
+  for (let i = 0; i < 60 && expTarget.hp === 10; i++) stepSimulation(simExp, 1 / 60);
+  assert.equal(expTarget.hp, 7, 'explosive deals 1 direct + 2 self blast = 3 total dmg (no 4 dmg double-hit)');
+});
+
 test('determinism: identical enemy simulation yields byte-identical outcome', () => {
   const lvl = makeTestLevel({
     shape: 'chevron-vault',

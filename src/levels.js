@@ -4,9 +4,10 @@
 // it is never shown to the player as the answer (only a vague hint after fails).
 
 import { SHAPES, shapeFitsLevel } from './shapes.js';
+import { BLOCK_MAP } from './blocks.js';
 
 // Verified winning angles (tools/solve.mjs sweep; asserted in tests).
-const SOL = { 1: 24, 2: 12, 3: 22, 4: 0, 5: 32, 6: 28, 7: -20, 8: -26, 9: -20, 10: -34, 11: -28, 12: 24, 13: 34, 14: 8, 15: -30, 16: 24, 17: -34, 18: 22, 19: 40, 20: 26, 21: -30, 22: -22, 23: -8, 24: -30, 25: 30, 26: -26, 27: -32, 28: -34, 29: 30, 30: 32, 31: 8, 32: 10, 33: -6, 34: 26, 35: 28, 36: 2, 37: 24, 38: -26, 39: -14, 40: 30, 41: -30, 42: 28, 43: 30, 44: 0, 45: -22, 46: -24, 47: 22, 48: 8, 49: -24, 50: -26, 51: -8, 52: -20, 53: -22, 54: 22, 55: 10, 56: 34, 57: -34, 58: -28, 59: 30, 60: 14, 61: -14, 62: 12, 63: -24, 64: -34, 65: 20, 66: -22, 67: 22, 68: -14, 69: -28, 70: -18, 71: -42, 72: -14, 73: 10, 74: 22, 75: -24, 76: -12, 77: -30, 78: -10, 79: 10, 80: -18, 81: -22, 82: -30, 83: 28, 84: 22, 85: 10, 86: -28, 87: 32, 88: 12, 89: 34, 90: 36, 91: 24, 92: -12, 93: -38, 94: 38, 95: -16, 96: -10, 97: -40, 98: -12, 99: -40, 100: -36, 101: -8, 102: 8, 103: 16, 104: 2, 105: -16, 106: 6, 107: -8, 108: 0, 109: -16, 110: 14, 111: -12, 112: -6, 113: 6, 114: -8, 115: 16, 116: -6, 117: -8, 118: 20, 119: 14, 120: 0, 121: 6, 122: 12, 123: 2, 124: 2, 125: -12, 126: 0, 127: 12, 128: -4, 129: 4, 130: 12, 131: 6, 132: 4, 133: 8, 134: 6, 135: 6, 136: 0, 137: -12, 138: 2, 139: 16, 140: -22, 141: 10, 142: 0, 143: -2, 144: -4, 145: 2, 146: -2, 147: 0, 148: -32, 149: -6, 150: -10 };
+const SOL = { 1: 24, 2: 12, 3: 22, 4: 0, 5: 32, 6: 28, 7: -20, 8: -26, 9: -20, 10: -34, 11: -28, 12: 24, 13: 34, 14: 8, 15: -30, 16: 24, 17: -34, 18: 22, 19: 40, 20: 26, 21: -30, 22: -22, 23: -8, 24: -30, 25: 30, 26: -26, 27: -32, 28: -34, 29: 30, 30: 32, 31: 22, 32: 22, 33: -6, 34: 28, 35: 28, 36: 42, 37: 24, 38: -24, 39: -14, 40: 30, 41: -6, 42: 28, 43: 30, 44: -42, 45: -22, 46: -26, 47: -40, 48: -26, 49: -24, 50: -34, 51: -8, 52: -20, 53: -22, 54: -36, 55: -40, 56: 34, 57: -46, 58: -26, 59: 30, 60: 14, 61: 30, 62: 12, 63: -24, 64: -34, 65: 24, 66: -22, 67: 20, 68: -14, 69: -28, 70: -22, 71: -42, 72: -14, 73: 36, 74: -40, 75: -28, 76: -12, 77: -30, 78: -12, 79: 22, 80: 34, 81: -22, 82: -28, 83: 28, 84: 28, 85: -14, 86: -28, 87: 32, 88: -40, 89: 34, 90: 38, 91: 24, 92: -12, 93: 34, 94: -18, 95: -16, 96: 26, 97: 16, 98: -12, 99: 38, 100: -36, 101: -8, 102: 8, 103: 16, 104: 2, 105: -16, 106: 6, 107: -8, 108: 0, 109: -16, 110: 14, 111: -12, 112: -6, 113: 6, 114: -8, 115: 16, 116: -6, 117: -8, 118: 20, 119: 14, 120: 0, 121: 6, 122: 12, 123: 2, 124: 2, 125: -12, 126: 0, 127: 12, 128: -4, 129: 4, 130: 12, 131: 6, 132: 4, 133: 8, 134: 6, 135: 6, 136: 0, 137: -12, 138: 2, 139: 16, 140: -22, 141: 10, 142: 0, 143: -2, 144: -4, 145: 2, 146: -2, 147: 0, 148: -32, 149: -6, 150: -10 };
 const SHAPE = { 1: 'sawtooth-r', 2: 'tall-gable', 3: 'canyon-r', 4: 'sawtooth-l', 5: 'sawtooth-r', 6: 'crescent-l', 7: 'cant-left', 8: 'sawtooth-l', 9: 'crescent-r', 10: 'sawtooth-r', 11: 'canyon-r', 12: 'sawtooth-r', 13: 'crescent-r', 14: 'sawtooth-r', 15: 'sawtooth-l', 16: 'sawtooth-r', 17: 'gable-pinch', 18: 'sawtooth-r', 19: 'anvil', 20: 'crescent-l', 21: 'canyon-r', 22: 'gable-pinch', 23: 'funnel-narrow', 24: 'cant-right', 25: 'sawtooth-r', 26: 'sawtooth-l', 27: 'cant-right', 28: 'crescent-l', 29: 'sawtooth-r', 30: 'anvil', 31: 'crescent-r', 32: 'cant-left', 33: 'gable-pinch', 34: 'sawtooth-r', 35: 'anvil', 36: 'sawtooth-l', 37: 'sawtooth-r', 38: 'cant-left', 39: 'sawtooth-r', 40: 'anvil', 41: 'sawtooth-l', 42: 'gable-pinch', 43: 'sawtooth-r', 44: 'chevron-vault', 45: 'sawtooth-l', 46: 'cant-left', 47: 'sawtooth-r', 48: 'sawtooth-l', 49: 'gable-pinch', 50: 'crescent-r', 51: 'sawtooth-r', 52: 'anvil', 53: 'sawtooth-l', 54: 'sawtooth-r', 55: 'chevron-vault', 56: 'gable-pinch', 57: 'cant-right', 58: 'crescent-r', 59: 'anvil', 60: 'sawtooth-l', 61: 'crescent-l', 62: 'chevron-vault', 63: 'sawtooth-l', 64: 'gable-pinch', 65: 'sawtooth-r', 66: 'crescent-r', 67: 'sawtooth-r', 68: 'chevron-vault', 69: 'gable-pinch', 70: 'sawtooth-l', 71: 'chevron-vault', 72: 'sawtooth-r', 73: 'crescent-r', 74: 'sawtooth-r', 75: 'cant-right', 76: 'sawtooth-r', 77: 'sawtooth-l', 78: 'chevron-vault', 79: 'sawtooth-r', 80: 'gable-pinch', 81: 'sawtooth-l', 82: 'crescent-l', 83: 'gable-pinch', 84: 'sawtooth-r', 85: 'chevron-vault', 86: 'sawtooth-l', 87: 'gable-pinch', 88: 'sawtooth-r', 89: 'gable-pinch', 90: 'anvil', 91: 'sawtooth-r', 92: 'sawtooth-l', 93: 'crescent-l', 94: 'cant-left', 95: 'chevron-vault', 96: 'sawtooth-r', 97: 'cant-right', 98: 'chevron-vault', 99: 'tall-gable', 100: 'canyon-r', 101: 'cant-left', 102: 'gable-pinch', 103: 'diamond-skew', 104: 'funnel-narrow', 105: 'tall-gable', 106: 'canyon-r', 107: 'crescent-l', 108: 'cant-right', 109: 'chevron-vault', 110: 'anvil', 111: 'sawtooth-l', 112: 'gable-pinch', 113: 'sawtooth-l', 114: 'sawtooth-r', 115: 'chevron-vault', 116: 'canyon-l', 117: 'diamond-skew', 118: 'funnel-narrow', 119: 'anvil', 120: 'canyon-r', 121: 'diamond-skew', 122: 'gable-pinch', 123: 'canyon-l', 124: 'funnel-narrow', 125: 'sawtooth-l', 126: 'sawtooth-r', 127: 'anvil', 128: 'chevron-vault', 129: 'anvil', 130: 'gable-pinch', 131: 'sawtooth-l', 132: 'canyon-l', 133: 'canyon-r', 134: 'diamond-skew', 135: 'funnel-narrow', 136: 'anvil', 137: 'cant-left', 138: 'sawtooth-l', 139: 'crescent-l', 140: 'anvil', 141: 'sawtooth-l', 142: 'sawtooth-r', 143: 'gable-pinch', 144: 'canyon-l', 145: 'diamond-skew', 146: 'chevron-vault', 147: 'tall-gable', 148: 'gable-pinch', 149: 'chevron-vault', 150: 'gable-pinch' };
 const L = (id, name, sub, hint, burst, rows) => ({
   id, name, sub, hint, burst, solutionAngle: SOL[id] ?? 0, shape: SHAPE[id] || 'rect',
@@ -218,7 +219,7 @@ export const LEVELS = [
     '. 1 1 1 1 1 1 1 .',
   ]),
   // ---- Gallery levels: showcase the full catalogue -------------------------
-  L(31, 'Portal Gallery', 'Ten ways through', 'Every portal type, live.', 34, [
+  L(31, 'Portal Gallery', 'Ten ways through', 'Every portal type, live.', 12, [
     '. 1 1 1 1 1 1 1 .',
     '. 42 43 44 . 46 47 48 .',
     '. 48 47 46 . 44 43 42 .',
@@ -226,7 +227,7 @@ export const LEVELS = [
     '. 51 22 1 1 1 22 51 .',
     '. 21 . 27 . 28 . 1 .',
   ]),
-  L(32, 'Gate Gallery', 'Pass through, multiply', 'Every gate type, live.', 18, [
+  L(32, 'Gate Gallery', 'Pass through, multiply', 'Every gate type, live.', 8, [
     '. 1 4 1 4 1 4 1 .',
     '. 52 53 54 55 56 57 58 .',
     '. . . 59 . 60 . . .',
@@ -237,7 +238,7 @@ export const LEVELS = [
     '. 39 . 22 . 22 . 40 .',
     '. 33 34 35 36 37 38 . .',
   ]),
-  L(34, 'Elemental Gallery', 'Fields & reactions', 'Pierce, EMP, magnets, sponges and more.', 23, [
+  L(34, 'Elemental Gallery', 'Fields & reactions', 'Pierce, EMP, magnets, sponges and more.', 11, [
     '. 66 67 68 69 71 72 74 76',
     '. 75 77 78 3 3 10 2 1',
     '. 1 1 1 4 4 1 1 .',
@@ -249,7 +250,7 @@ export const LEVELS = [
     '. 21 . 27 . 28 . 1 .',
     '. . 4 . . . 4 . .',
   ]),
-  L(36, 'Diagonal Ascent', 'Angles are everything', 'Diagonal shots can ricochet along the steps. Start steep, let walls help.', 29, [
+  L(36, 'Diagonal Ascent', 'Angles are everything', 'Diagonal shots can ricochet along the steps. Start steep, let walls help.', 18, [
     '. . . . . . . 3 .',
     '. . . . . 1 3 . .',
     '. . . . 1 4 . . .',
@@ -263,7 +264,7 @@ export const LEVELS = [
     '. . 4 . 4 1 1 17 .',
     '1 1 1 . . 1 1 1 1',
   ]),
-  L(38, 'The Guardian', 'Shields first, core second', 'Strip shields and feed splitters into the boss. Finish it before it regenerates or phases.', 24, [
+  L(38, 'The Guardian', 'Shields first, core second', 'Strip shields and feed splitters into the boss. Finish it before it regenerates or phases.', 12, [
     '1 6 4 . 91 . 4 4 1',
     '22 26 26 26 . . 23 . 23',
     '91 . 92 . 4 8 . 8 91',
@@ -298,7 +299,7 @@ export const LEVELS = [
     '4 . . 1 1 . . 17 .',
     '1 1 1 1 1 1 1 1 1',
   ]),
-  L(44, 'Siege Line', 'Splitters feed the fight', 'Destroy splitters in the middle row to multiply your balls against the wall above.', 16, [
+  L(44, 'Siege Line', 'Splitters feed the fight', 'Destroy splitters in the middle row to multiply your balls against the wall above.', 6, [
     '4 3 . . 4 . . 4 6',
     '23 23 . . 22 23 22 25 22',
     '4 1 . 4 1 1 . . 1',
@@ -309,19 +310,19 @@ export const LEVELS = [
     '. . . . 58 . 58 . .',
     '. 24 . 1 24 24 1 22 .',
   ]),
-  L(46, 'Aegis Prime', 'Shields first, core second', 'Strip shields and feed splitters into the boss. Finish it before it regenerates or phases.', 51, [
+  L(46, 'Aegis Prime', 'Shields first, core second', 'Strip shields and feed splitters into the boss. Finish it before it regenerates or phases.', 26, [
     '1 3 4 . 91 . 3 4 1',
     '23 22 23 . 22 . . 26 .',
     '91 92 . . . 92 . 91 92',
     '4 4 4 1 . 1 4 1 4',
   ]),
-  L(47, 'Crossfire Line II', 'Sideways thinking', 'Rocket and Mortar blocks blast whole rows and columns. Hit them and let geometry clear the shelf.', 29, [
+  L(47, 'Crossfire Line II', 'Sideways thinking', 'Rocket and Mortar blocks blast whole rows and columns. Hit them and let geometry clear the shelf.', 26, [
     '. 16 6 4 4 . . . 4',
     '. 3 . 4 4 1 . . 3',
     '1 . . 4 . 17 1 4 .',
     '1 1 1 1 1 1 1 1 1',
   ]),
-  L(48, 'Staircase II', 'Angles are everything', 'Diagonal shots can ricochet along the steps. Start steep, let walls help.', 27, [
+  L(48, 'Staircase II', 'Angles are everything', 'Diagonal shots can ricochet along the steps. Start steep, let walls help.', 20, [
     '. . . . . . . 4 .',
     '. . . . . 1 4 . .',
     '. . . . 1 6 . . .',
@@ -329,13 +330,13 @@ export const LEVELS = [
     '. . . 6 . . . . .',
     '1 1 4 1 . 1 4 1 1',
   ]),
-  L(49, 'Locked Away', 'Keys open locks', 'Kill the Key Block first. Locked blocks are invulnerable until the key falls.', 80, [
+  L(49, 'Locked Away', 'Keys open locks', 'Kill the Key Block first. Locked blocks are invulnerable until the key falls.', 56, [
     '86 86 . 86 86 86 86 86 86',
     '. . . . . . 22 85 .',
     '1 87 1 1 . . . 87 1',
     '1 . 4 4 . 4 . 4 .',
   ]),
-  L(50, 'Core Chamber II', 'Shields first, core second', 'Strip shields and feed splitters into the boss. Finish it before it regenerates or phases.', 27, [
+  L(50, 'Core Chamber II', 'Shields first, core second', 'Strip shields and feed splitters into the boss. Finish it before it regenerates or phases.', 20, [
     '1 3 3 . 91 . 4 4 1',
     '. 22 . . 22 22 . 26 22',
     '. 91 . . . 91 92 8 4',
@@ -358,7 +359,7 @@ export const LEVELS = [
     '. . 55 . . . 55 . .',
     '1 24 1 . 1 24 . 22 .',
   ]),
-  L(54, 'Core Chamber Redux', 'Shields first, core second', 'Strip shields and feed splitters into the boss. Finish it before it regenerates or phases.', 15, [
+  L(54, 'Core Chamber Redux', 'Shields first, core second', 'Strip shields and feed splitters into the boss. Finish it before it regenerates or phases.', 11, [
     '1 4 6 . 92 . 6 4 1',
     '. 22 22 . 26 . . . .',
     '. . . . 4 . . 91 4',
@@ -378,13 +379,13 @@ export const LEVELS = [
     '. . 1 6 . . . . .',
     '1 1 1 1 1 . 1 1 4',
   ]),
-  L(57, 'Clone Corridor II', 'Through the gate, twice as many', 'Aim through the gates so cloning twins fly up into the dense rows above.', 5, [
+  L(57, 'Clone Corridor II', 'Through the gate, twice as many', 'Aim through the gates so cloning twins fly up into the dense rows above.', 4, [
     '7 1 6 7 7 6 1 6 6',
     '. . 4 . 6 6 6 4 .',
     '. . 51 . . . 51 . .',
     '1 24 1 . 1 . 22 22 .',
   ]),
-  L(58, 'The Guardian II', 'Shields first, core second', 'Strip shields and feed splitters into the boss. Finish it before it regenerates or phases.', 19, [
+  L(58, 'The Guardian II', 'Shields first, core second', 'Strip shields and feed splitters into the boss. Finish it before it regenerates or phases.', 9, [
     '. 6 6 . 91 . 6 7 1',
     '23 . 22 23 22 26 . 23 23',
     '91 . . 92 . . 91 91 .',
@@ -401,7 +402,7 @@ export const LEVELS = [
     '11 4 13 . 4 11 13 . .',
     '3 1 1 4 1 3 3 4 3',
   ]),
-  L(61, 'Clone Corridor Redux', 'Through the gate, twice as many', 'Aim through the gates so cloning twins fly up into the dense rows above.', 7, [
+  L(61, 'Clone Corridor Redux', 'Through the gate, twice as many', 'Aim through the gates so cloning twins fly up into the dense rows above.', 4, [
     '6 7 4 7 . 7 7 . 6',
     '. 6 4 6 4 . 6 4 4',
     '. . 51 . 51 . . . .',
@@ -412,7 +413,7 @@ export const LEVELS = [
     '6 6 6 6 . 6 7 6 6',
     '. 1 . 1 4 1 4 4 1',
   ]),
-  L(63, 'Crossfire Line Redux', 'Sideways thinking', 'Rocket and Mortar blocks blast whole rows and columns. Hit them and let geometry clear the shelf.', 59, [
+  L(63, 'Crossfire Line Redux', 'Sideways thinking', 'Rocket and Mortar blocks blast whole rows and columns. Hit them and let geometry clear the shelf.', 52, [
     '4 16 . 6 4 4 6 6 4',
     '. 6 6 1 1 7 4 7 6',
     '1 4 1 1 4 4 . 17 4',
@@ -423,7 +424,7 @@ export const LEVELS = [
     '13 . 13 11 1 1 13 . .',
     '4 1 . 1 3 . 4 3 .',
   ]),
-  L(65, 'Locked Away II', 'Keys open locks', 'Kill the Key Block first. Locked blocks are invulnerable until the key falls.', 55, [
+  L(65, 'Locked Away II', 'Keys open locks', 'Kill the Key Block first. Locked blocks are invulnerable until the key falls.', 42, [
     '86 86 86 86 86 86 86 . 86',
     '. . . . . 85 . 22 .',
     '. 87 . . 1 . . 87 1',
@@ -434,7 +435,7 @@ export const LEVELS = [
     '23 . . . 23 22 . . 23',
     '. 35 . 31 . 33 31 . .',
   ]),
-  L(67, 'Row Zero II', 'Sideways thinking', 'Rocket and Mortar blocks blast whole rows and columns. Hit them and let geometry clear the shelf.', 55, [
+  L(67, 'Row Zero II', 'Sideways thinking', 'Rocket and Mortar blocks blast whole rows and columns. Hit them and let geometry clear the shelf.', 42, [
     '6 4 6 6 6 4 16 . 6',
     '. 8 . 7 . . . 8 1',
     '1 1 . 1 1 1 . 17 4',
@@ -446,13 +447,13 @@ export const LEVELS = [
     '4 . 1 1 3 3 4 3 1',
     '82 . 1 1 1 . 82 82 .',
   ]),
-  L(69, 'The Treasury', 'Keys open locks', 'Kill the Key Block first. Locked blocks are invulnerable until the key falls.', 76, [
+  L(69, 'The Treasury', 'Keys open locks', 'Kill the Key Block first. Locked blocks are invulnerable until the key falls.', 50, [
     '86 86 86 86 86 86 86 86 86',
     '. 85 . . 22 . . . .',
     '. 87 1 1 1 1 . 87 .',
     '1 4 . 4 . 4 . 4 4',
   ]),
-  L(70, 'Burning Garden', 'Fields and reactions', 'Elemental blocks keep working after your last ball drains. Ignite, poison, then let damage over time finish.', 71, [
+  L(70, 'Burning Garden', 'Fields and reactions', 'Elemental blocks keep working after your last ball drains. Ignite, poison, then let damage over time finish.', 56, [
     '. 65 65 65 64 65 . 65 63',
     '8 7 7 8 7 8 7 7 .',
     '. 4 . 1 1 4 4 1 .',
@@ -464,25 +465,25 @@ export const LEVELS = [
     '. . 4 17 1 . 1 1 4',
     '. 1 1 1 1 1 . 1 1',
   ]),
-  L(72, 'Rampart', 'Splitters feed the fight', 'Destroy splitters in the middle row to multiply your balls against the wall above.', 55, [
+  L(72, 'Rampart', 'Splitters feed the fight', 'Destroy splitters in the middle row to multiply your balls against the wall above.', 42, [
     '7 6 8 7 8 7 8 . 6',
     '23 . . 22 . 25 23 . .',
     '4 . 1 1 1 . 4 4 1',
     '. 13 1 . . . . 1 .',
   ]),
-  L(73, 'The Treasury II', 'Keys open locks', 'Kill the Key Block first. Locked blocks are invulnerable until the key falls.', 51, [
+  L(73, 'The Treasury II', 'Keys open locks', 'Kill the Key Block first. Locked blocks are invulnerable until the key falls.', 30, [
     '. . 86 86 . . 86 86 86',
     '. . 22 . . . . 85 .',
     '. 1 . . . 1 1 87 1',
     '1 . . 1 4 4 . 4 .',
   ]),
-  L(74, 'The Guardian Redux', 'Shields first, core second', 'Strip shields and feed splitters into the boss. Finish it before it regenerates or phases.', 48, [
+  L(74, 'The Guardian Redux', 'Shields first, core second', 'Strip shields and feed splitters into the boss. Finish it before it regenerates or phases.', 20, [
     '. 8 7 . 91 . 6 7 .',
     '23 . 22 22 26 26 . . .',
     '91 . 4 92 8 . 8 91 8',
     '1 . 4 1 1 1 4 4 4',
   ]),
-  L(75, 'Obsidian Row', 'Twelve-hit diamonds', 'Splitter help required. Do not waste balls on clutter — birth balls under the gems.', 14, [
+  L(75, 'Obsidian Row', 'Twelve-hit diamonds', 'Splitter help required. Do not waste balls on clutter — birth balls under the gems.', 6, [
     '. 8 8 . . . 8 . .',
     '23 . 23 . . . 25 . 26',
     '1 1 89 . 1 89 1 1 1',
@@ -499,18 +500,18 @@ export const LEVELS = [
     '. 87 . 1 1 . . 87 .',
     '4 4 4 4 4 . 4 . 4',
   ]),
-  L(78, 'Elemental Field II', 'Fields and reactions', 'Elemental blocks keep working after your last ball drains. Ignite, poison, then let damage over time finish.', 73, [
+  L(78, 'Elemental Field II', 'Fields and reactions', 'Elemental blocks keep working after your last ball drains. Ignite, poison, then let damage over time finish.', 53, [
     '65 . 65 62 61 . 62 65 .',
     '8 . 7 . 8 8 8 8 .',
     '. 4 1 4 1 4 4 4 4',
     '. 3 . 3 3 . 79 . 79',
   ]),
-  L(79, 'Wild Shelf', 'Random is a strategy', 'Chaos blocks do anything. Cover the field and let explosions and splits chain.', 31, [
+  L(79, 'Wild Shelf', 'Random is a strategy', 'Chaos blocks do anything. Cover the field and let explosions and splits chain.', 12, [
     '. 98 98 98 . 98 . 80 97',
     '. . . 11 12 . . 14 11',
     '1 4 82 82 1 . 4 82 4',
   ]),
-  L(80, 'Ricochet Steps', 'Angles are everything', 'Diagonal shots can ricochet along the steps. Start steep, let walls help.', 56, [
+  L(80, 'Ricochet Steps', 'Angles are everything', 'Diagonal shots can ricochet along the steps. Start steep, let walls help.', 35, [
     '. 8 1 . . . . . .',
     '. . 6 . . . . . .',
     '. . . 6 1 . . . .',
@@ -524,7 +525,7 @@ export const LEVELS = [
     '1 87 1 1 . 1 . 87 1',
     '. 4 . 4 4 4 . 1 4',
   ]),
-  L(82, 'Angle Economy II', 'Balls obey planes', 'Ramp planes reflect at the true incidence angle. Bounce shots off them into the top row.', 18, [
+  L(82, 'Angle Economy II', 'Balls obey planes', 'Ramp planes reflect at the true incidence angle. Bounce shots off them into the top row.', 8, [
     '. 4 4 1 1 4 1 4 4',
     '22 . 22 22 23 . . . 23',
     '. 32 36 34 31 38 34 . .',
@@ -534,7 +535,7 @@ export const LEVELS = [
     '. . 14 . 12 12 . . .',
     '4 82 4 4 1 81 1 1 .',
   ]),
-  L(84, 'Staircase II Redux', 'Angles are everything', 'Diagonal shots can ricochet along the steps. Start steep, let walls help.', 64, [
+  L(84, 'Staircase II Redux', 'Angles are everything', 'Diagonal shots can ricochet along the steps. Start steep, let walls help.', 44, [
     '. 8 . . . . . . .',
     '. . 9 1 . . . . .',
     '. . . 9 1 . . . .',
@@ -542,7 +543,7 @@ export const LEVELS = [
     '. . . . . 7 1 . .',
     '1 4 1 4 4 4 1 4 4',
   ]),
-  L(85, 'Crossfire Line Encore', 'Sideways thinking', 'Rocket and Mortar blocks blast whole rows and columns. Hit them and let geometry clear the shelf.', 80, [
+  L(85, 'Crossfire Line Encore', 'Sideways thinking', 'Rocket and Mortar blocks blast whole rows and columns. Hit them and let geometry clear the shelf.', 56, [
     '4 6 16 6 4 4 6 6 6',
     '8 . 9 . 7 9 7 . 8',
     '4 . 4 1 . . . 17 4',
@@ -559,7 +560,7 @@ export const LEVELS = [
     '14 12 . 12 12 14 14 11 .',
     '4 1 4 . 1 1 . 1 .',
   ]),
-  L(88, 'Ricochet Steps II', 'Angles are everything', 'Diagonal shots can ricochet along the steps. Start steep, let walls help.', 58, [
+  L(88, 'Ricochet Steps II', 'Angles are everything', 'Diagonal shots can ricochet along the steps. Start steep, let walls help.', 32, [
     '. . . . . . . 7 .',
     '. . . . . 1 9 . .',
     '. . . . . 8 . . .',
@@ -567,13 +568,13 @@ export const LEVELS = [
     '. . . 8 . . . . .',
     '1 . 4 1 4 1 4 1 1',
   ]),
-  L(89, 'Mortar Pit Redux', 'Sideways thinking', 'Rocket and Mortar blocks blast whole rows and columns. Hit them and let geometry clear the shelf.', 64, [
+  L(89, 'Mortar Pit Redux', 'Sideways thinking', 'Rocket and Mortar blocks blast whole rows and columns. Hit them and let geometry clear the shelf.', 48, [
     '. 6 . 6 6 4 . 16 .',
     '7 7 . . 8 7 7 . 8',
     '4 1 4 . 4 4 1 17 1',
     '. 1 1 1 1 1 1 1 1',
   ]),
-  L(90, 'Toxic Shelf', 'Fields and reactions', 'Elemental blocks keep working after your last ball drains. Ignite, poison, then let damage over time finish.', 80, [
+  L(90, 'Toxic Shelf', 'Fields and reactions', 'Elemental blocks keep working after your last ball drains. Ignite, poison, then let damage over time finish.', 56, [
     '61 . 64 . 61 64 . 64 .',
     '7 8 7 7 8 8 7 7 8',
     '. 1 . . 1 4 4 4 4',
@@ -590,13 +591,13 @@ export const LEVELS = [
     '1 3 3 3 . 1 1 4 .',
     '82 82 82 82 1 1 1 1 1',
   ]),
-  L(93, 'Aegis Prime Redux', 'Shields first, core second', 'Strip shields and feed splitters into the boss. Finish it before it regenerates or phases.', 27, [
+  L(93, 'Aegis Prime Redux', 'Shields first, core second', 'Strip shields and feed splitters into the boss. Finish it before it regenerates or phases.', 10, [
     '. 9 7 . 96 . 9 7 .',
     '23 22 . 26 . 23 . . 22',
     '8 . 92 92 . 8 4 8 .',
     '. . 1 4 4 1 1 1 1',
   ]),
-  L(94, 'Boss Room', 'Shields first, core second', 'Strip shields and feed splitters into the boss. Finish it before it regenerates or phases.', 22, [
+  L(94, 'Boss Room', 'Shields first, core second', 'Strip shields and feed splitters into the boss. Finish it before it regenerates or phases.', 8, [
     '. 8 7 . 94 . 8 8 .',
     '23 23 22 26 . 26 22 23 23',
     '91 91 4 4 4 . . . 91',
@@ -607,7 +608,7 @@ export const LEVELS = [
     '. 14 . . 13 . 11 11 .',
     '81 . . 4 81 . 1 82 1',
   ]),
-  L(96, 'The Long Diagonal', 'Angles are everything', 'Diagonal shots can ricochet along the steps. Start steep, let walls help.', 63, [
+  L(96, 'The Long Diagonal', 'Angles are everything', 'Diagonal shots can ricochet along the steps. Start steep, let walls help.', 36, [
     '. 8 1 . . . . . .',
     '. . 7 1 . . . . .',
     '. . . 7 1 . . . .',
@@ -615,7 +616,7 @@ export const LEVELS = [
     '. . . . . 7 1 . .',
     '. 4 4 . 1 1 4 . 4',
   ]),
-  L(97, 'The Multiplier', 'Through the gate, twice as many', 'Aim through the gates so cloning twins fly up into the dense rows above.', 22, [
+  L(97, 'The Multiplier', 'Through the gate, twice as many', 'Aim through the gates so cloning twins fly up into the dense rows above.', 7, [
     '7 . 9 7 9 7 8 1 9',
     '4 4 . 6 6 6 6 4 6',
     '. . 51 . 58 . . . .',
@@ -627,7 +628,7 @@ export const LEVELS = [
     '. 4 . . . 92 . . .',
     '. 1 4 . 1 4 1 4 1',
   ]),
-  L(99, 'Core Antechamber', 'Shields first, core second', 'Strip shields and feed splitters into the mini-core. Finish it before it pulses apart.', 44, [
+  L(99, 'Core Antechamber', 'Shields first, core second', 'Strip shields and feed splitters into the mini-core. Finish it before it pulses apart.', 19, [
     '. 8 8 96 8 8 . . .',
     '. 91 . . . . . 91 .',
     '. 26 . 25 . 25 . 26 .',
@@ -1057,21 +1058,65 @@ export function generateEndless(seed, depth = 1) {
   let s = seed >>> 0 || 1;
   const rnd = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
   const pick = arr => arr[Math.floor(rnd() * arr.length)];
-  const rows = [];
-  const kinds = [1, 3, 4, 6, 11, 13, 22, 23, 61, 64, 71, 81, 83, 85, 86, 91, 94, 97, 98, 99];
+  const d = Math.max(1, Math.floor(Number(depth) || 1));
+  const t = Math.min(1, (d - 1) / 19);
+
+  const lightDur = [1, 3, 4, 4, 5];
+  const heavyDur = [5, 6, 6, 7, 8];
+  const specials = [61, 62, 64, 65, 71, 72, 76, 77, 81, 84];
+  const bosses = [86, 91, 92, 94, 97, 98, 99];
+  const splitPool = [22, 23, 83];
+  const expPool = [11, 13];
   const utils = [31, 32, 41, 51, 55, 58];
-  let hpTotal = 0;
-  const hpOf = gid => ({ 1: 1, 3: 2, 4: 3, 6: 6, 11: 1, 13: 2, 22: 2, 23: 3, 61: 3, 64: 3, 71: 2, 81: 1, 83: 2, 85: 2, 86: 5, 91: 10, 94: 8, 97: 8, 98: 9, 99: 10 }[gid] || 3);
+  const hpOf = gid => {
+    const def = BLOCK_MAP[gid];
+    return def && !def.utility ? def.hp + (def.fx.shield || 0) : 0;
+  };
+
+  const emptyChance = 0.36 - t * 0.06;
+  const splitChance = 0.07 - t * 0.05;
+  const expChance = 0.07 - t * 0.04;
+  const bossChance = 0.05 + t * 0.10;
+  const heavyShare = 0.15 + t * 0.35;
+  const maxSplit = d <= 5 ? 2 : 1;
+  const maxExp = d <= 7 ? 2 : 1;
+  const maxBoss = d <= 4 ? 2 : d <= 10 ? 3 : 4;
+  const maxPhasing = 1;
+
+  const rows = [];
+  let hpTotal = 0, splitCount = 0, expCount = 0, bossCount = 0, phaseCount = 0;
   for (let r = 0; r < 6; r++) {
     const row = [];
     for (let c = 0; c < 9; c++) {
-      if (rnd() < 0.32) { row.push('.'); continue; }
-      const gid = rnd() < 0.12 ? pick(utils) : pick(kinds);
+      if (rnd() < emptyChance) { row.push('.'); continue; }
+      const u = rnd();
+      let gid;
+      if (u < 0.08) {
+        gid = pick(utils);
+      } else {
+        const w = rnd();
+        if (w < splitChance && splitCount < maxSplit) { gid = pick(splitPool); splitCount++; }
+        else if (w < splitChance + expChance && expCount < maxExp) { gid = pick(expPool); expCount++; }
+        else if (w < splitChance + expChance + bossChance && bossCount < maxBoss) {
+          gid = pick(bosses);
+          if (gid === 94 && phaseCount >= maxPhasing) gid = 91;
+          if (gid === 94) phaseCount++;
+          bossCount++;
+        } else if (w < splitChance + expChance + bossChance + 0.24) {
+          gid = pick(specials);
+        } else {
+          gid = rnd() < heavyShare ? pick(heavyDur) : pick(lightDur);
+        }
+      }
       row.push(String(gid));
-      if (!utils.includes(gid)) hpTotal += hpOf(gid);
+      hpTotal += hpOf(gid);
     }
     rows.push(row);
   }
+  // Drop orphan single Portal 41 so it doesn't waste a cell.
+  const p41 = [];
+  for (let r = 0; r < 6; r++) for (let c = 0; c < 9; c++) if (rows[r][c] === '41') p41.push([r, c]);
+  if (p41.length === 1) rows[p41[0][0]][p41[0][1]] = '.';
   // Guarantee every Locked Block (86/87) has at least one Key Block (85).
   const hasLocked = rows.some(row => row.some(t => t === '86' || t === '87'));
   const hasKey = rows.some(row => row.some(t => t === '85'));
@@ -1175,9 +1220,8 @@ export function generateEndless(seed, depth = 1) {
   if (hpTotal < 20) return generateEndless(seed + 1, depth);
   const candidates = SHAPES.filter(sh => sh.id !== 'rect' && shapeFitsLevel(sh, { rows }));
   const shape = candidates.length ? pick(candidates).id : 'gable-pinch';
-  const d = Math.max(1, Math.floor(Number(depth) || 1));
-  const mult = Math.max(0.24, 0.34 - (d - 1) * 0.01);
-  const burst = Math.max(12, Math.min(80, Math.ceil(hpTotal * mult) + 6));
+  const mult = 0.25 - t * 0.095;
+  const burst = Math.max(10, Math.min(64, Math.ceil(hpTotal * mult) + 4));
   return {
     id: 9000 + (seed % 1000), name: `Endless #${seed}`, sub: 'Procedural — full catalogue',
     hint: 'One burst. How deep can you go?', burst,
