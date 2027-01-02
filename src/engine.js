@@ -1786,7 +1786,10 @@ export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null,
   const arena = getShape(opts.arena || opts.shape);
   const maxDist = opts.maxDist != null ? opts.maxDist : Infinity;
   const R = ballDef.radius;
+  const ballSpeed = BALL_SPEED * (ballDef.speedFactor || 1);
   const dmgPerHit = 1 + (ballDef.dmgBonus || 0);
+  const shieldMul = ballDef.shieldMul || 1;
+  const armorPierce = !!ballDef.armorPierce;
   const pierceLimit = ballDef.pierceLimit || 0;
   const unlocked = opts.unlocked != null
     ? !!opts.unlocked
@@ -1831,7 +1834,7 @@ export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null,
   const enemyByUid = clonedEnemies.length ? new Map(clonedEnemies.map(e => [e.uid, e])) : null;
   const solidCollider = { blocks: solid, minY: solidMinY, maxY: solidMaxY };
   const stBall = { x: 0, y: 0, vx: 0, vy: 0 };
-  let { vx, vy } = degFromUp(clamp(angleDeg, -MAX_AIM_DEG, MAX_AIM_DEG));
+  let { vx, vy } = degFromUp(clamp(angleDeg, -MAX_AIM_DEG, MAX_AIM_DEG), ballSpeed);
   let x = SHOOTER.x, y = SHOOTER.y;
   const pts = [{ x, y }];
   const h = 1 / 120;
@@ -1842,7 +1845,7 @@ export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null,
   const pierced = new Set();
   const phaseThrough = new Set();
   const normPrev = () => {
-    const sp = BALL_SPEED;
+    const sp = ballSpeed;
     const m = Math.hypot(vx, vy) || 1;
     vx = (vx / m) * sp; vy = (vy / m) * sp;
     const minVy = 0.16 * sp;
@@ -1880,7 +1883,7 @@ export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null,
   const separate = (nx, ny) => {
     const nl = Math.hypot(nx, ny); if (!nl) return;
     const ux0 = nx / nl, uy0 = ny / nl;
-    const sp = Math.hypot(vx, vy) || BALL_SPEED;
+    const sp = Math.hypot(vx, vy) || ballSpeed;
     let ux = vx / sp, uy = vy / sp;
     const d = ux * ux0 + uy * uy0;
     if (d < 0.3) {
@@ -1891,7 +1894,7 @@ export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null,
     }
   };
   const applyStreak = () => {
-    const sp = Math.hypot(vx, vy) || BALL_SPEED;
+    const sp = Math.hypot(vx, vy) || ballSpeed;
     const ax = Math.abs(vx) / sp;
     if (ax < 0.14) vStreak++; else vStreak = 0;
     let tilt = 0;
@@ -1913,10 +1916,13 @@ export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null,
     }
     let dmg = dmgPerHit;
     if (st.shield > 0) {
-      const absorbed = Math.min(st.shield, dmg);
-      st.shield -= absorbed; dmg -= absorbed;
+      const effDmg = dmg * shieldMul;
+      const absorbed = Math.min(st.shield, effDmg);
+      st.shield -= absorbed;
+      dmg = shieldMul > 1 ? Math.max(0, effDmg - absorbed) / shieldMul : effDmg - absorbed;
       if (dmg <= 0) return;
     }
+    if (b.armor > 0 && !armorPierce) dmg = Math.max(1, dmg - b.armor);
     st.hp -= dmg;
     if (st.hp <= 0) st.alive = false;
   };
@@ -1953,7 +1959,7 @@ export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null,
         else if (mode === 'mirrorX') { evx = -vx; }
         else if (mode === 'mirrorY') { evy = -vy; }
         else if (mode === 'chaos') { const degs = [-160, -120, -80, -50, 50, 80, 120, 160]; const r = rotateVec(vx, vy, degs[portalHits % degs.length]); evx = r.vx; evy = r.vy; }
-        const sp = Math.hypot(evx, evy) || BALL_SPEED;
+        const sp = Math.hypot(evx, evy) || ballSpeed;
         const ux = evx / sp, uy = evy / sp;
         let tExit = Infinity;
         if (Math.abs(ux) > 1e-6) tExit = Math.min(tExit, (pair.w / 2 + R + 3) / Math.abs(ux));
@@ -1961,7 +1967,7 @@ export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null,
         if (pushDist(prevX, prevY, false)) break;
         const clamped = clampInsideArena(arena, pair.cx + ux * tExit, pair.cy + uy * tExit, R);
         x = clamped.x; y = clamped.y;
-        vx = ux * BALL_SPEED; vy = uy * BALL_SPEED;
+        vx = ux * ballSpeed; vy = uy * ballSpeed;
         normPrev();
         pushDist(x, y, true);
         portalCd.set(p.uid, t + 0.65); portalCd.set(pair.uid, t + 0.65);
@@ -2086,7 +2092,7 @@ export function previewTrajectory(blocks, angleDeg, maxPoints = 10, info = null,
         x = clamped.x; y = clamped.y;
         const vn = vx * nx + vy * ny;
         if (vn < 0) { vx -= 2 * vn * nx; vy -= 2 * vn * ny; }
-        else { vx = nx * BALL_SPEED; vy = ny * BALL_SPEED; }
+        else { vx = nx * ballSpeed; vy = ny * ballSpeed; }
         normPrev();
         hit = true;
         break;

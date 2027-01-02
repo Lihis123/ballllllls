@@ -48,6 +48,7 @@
     <canvas id="game" aria-label="Game field. Drag to aim, then press LAUNCH."></canvas>
     <div id="fps-hud" class="hidden" aria-hidden="true"></div>
     <div id="aim-banner" class="hidden">DRAG TO AIM — ONE BURST ONLY!</div>
+    <div id="field-intel" class="hidden" aria-hidden="true"></div>
     <div id="spectate-banner" class="hidden"><span id="spectate-label">SPECTATING</span><button id="btn-spectate-exit" type="button">✕ EXIT</button></div>
   </main>
 
@@ -159,7 +160,7 @@
         </div>
         <div class="howto-card">
           <h3>Controls</h3>
-          <p>Drag on the field to aim · <kbd>←</kbd> <kbd>→</kbd> fine aim · <kbd>Space</kbd> launch · <kbd>R</kbd> retry · <kbd>Esc</kbd> pause. Touch &amp; mouse fully supported. Speed button cycles 1×/2×/4×.</p>
+          <p>Drag on the field to aim · <kbd>←</kbd> <kbd>→</kbd> fine aim (<kbd>Shift</kbd> fast, <kbd>Alt</kbd> micro) · <kbd>1</kbd>–<kbd>8</kbd> toggle balls · <kbd>Space</kbd> launch · <kbd>R</kbd> retry (remembers last aim) · <kbd>F</kbd> speed (1×/2×/4×) · <kbd>M</kbd> mute · <kbd>Esc</kbd> pause. Hover any block or enemy to inspect its effect.</p>
         </div>
         <div class="howto-card">
           <h3>Game modes</h3>
@@ -199,7 +200,7 @@
             <span class="mode-tag is-new">NEW · 50 LEVELS · 5 MOVING ENEMIES</span>
             <h3>Invasion</h3>
           </header>
-          <p>Conquer 50 escalating sculpted arenas guarded by 5 moving alien enemy types — from Scout Sector to Overlord Citadel.</p>
+          <p>Conquer 50 escalating sculpted arenas guarded by 5 moving alien enemy types — from Scout Sector to Mothership Siege.</p>
           <footer class="mode-card-actions">
             <button type="button" class="big-btn primary small solo-mode-btn" data-mode="invasion">▶ PLAY INVASION</button>
             <button type="button" id="btn-invasion-hub" class="big-btn small">LEVELS &amp; ENEMIES</button>
@@ -295,14 +296,21 @@
       <div class="panel-head"><h2>Forge a Board</h2><button id="btn-forge-menu" class="icon-btn close-btn" aria-label="Leave forge">✕</button></div>
       <p id="forge-objective" class="panel-note"></p>
       <p id="forge-status" class="forge-status" role="status"></p>
-      <div id="forge-palette" class="forge-palette" aria-label="Block palette"></div>
-      <div id="forge-grid" class="forge-grid" aria-label="Board grid, 9 by 6"></div>
-      <div id="forge-budget-bar" class="forge-budget-bar" aria-hidden="true"><div id="forge-budget-fill" class="forge-budget-fill"></div></div>
-      <p id="forge-budget" class="panel-note"></p>
-      <div class="race-actions">
-        <button id="btn-forge-clear" type="button" class="big-btn small">CLEAR BOARD</button>
-        <button id="btn-forge-test" type="button" class="big-btn small">TEST BOARD&nbsp;▸</button>
-        <button id="btn-forge-submit" type="button" class="big-btn primary small" disabled>SUBMIT&nbsp;▸</button>
+      <div class="forge-workspace">
+        <div class="forge-side">
+          <div id="forge-palette" class="forge-palette" aria-label="Block palette"></div>
+          <div id="forge-pal-desc" class="forge-pal-desc"></div>
+        </div>
+        <div class="forge-board-col">
+          <div id="forge-grid" class="forge-grid" aria-label="Board grid, 9 by 6"></div>
+          <div id="forge-budget-bar" class="forge-budget-bar" aria-hidden="true"><div id="forge-budget-fill" class="forge-budget-fill"></div></div>
+          <p id="forge-budget" class="panel-note"></p>
+          <div class="race-actions">
+            <button id="btn-forge-clear" type="button" class="big-btn small">CLEAR BOARD</button>
+            <button id="btn-forge-test" type="button" class="big-btn small">TEST BOARD&nbsp;▸</button>
+            <button id="btn-forge-submit" type="button" class="big-btn primary small" disabled>SUBMIT&nbsp;▸</button>
+          </div>
+        </div>
       </div>
     </div>
   </section>
@@ -352,7 +360,8 @@
       </div>
       <div class="setting-group setting-toggles">
         <label class="setting-toggle"><input type="checkbox" switch id="opt-screenshake"> Screen shake on explosions</label>
-        <label class="setting-toggle"><input type="checkbox" switch id="opt-sound"> Sound effects &amp; music</label>
+        <label class="setting-toggle"><input type="checkbox" switch id="opt-sfx"> Sound effects</label>
+        <label class="setting-toggle"><input type="checkbox" switch id="opt-music"> Background music</label>
         <label class="setting-toggle"><input type="checkbox" switch id="opt-showfps"> Show FPS &amp; frame-time overlay</label>
       </div>
     </div>

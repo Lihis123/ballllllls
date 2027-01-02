@@ -240,6 +240,41 @@ test('previewTrajectory predicts moving enemy intercept', () => {
   assert.ok(info.firstHit.interceptPoint);
 });
 
+test('previewTrajectory honors ball speedFactor for moving enemy intercept', () => {
+  // Moving enemy starts left of center and sweeps right across x=360.
+  // Faster Swarm (1.28x) reaches y=440 sooner than Heavy (0.92x), so intercept x differs.
+  const lvl = makeTestLevel({
+    burst: 4,
+    enemies: [{ type: 'drifter', x: 250, y: 440, minX: 140, maxX: 580, speed: 170, dir: 1, ampY: 0 }],
+  });
+  const sim = createSimulation(lvl, { seed: 1 });
+  const infoSwarm = {};
+  previewTrajectory(sim.blocks, 0, 3, infoSwarm, {
+    ballType: 'swarm',
+    arena: sim.arena,
+    enemies: sim.enemies,
+  });
+  const infoHeavy = {};
+  previewTrajectory(sim.blocks, 0, 3, infoHeavy, {
+    ballType: 'heavy',
+    arena: sim.arena,
+    enemies: sim.enemies,
+  });
+  assert.ok(infoSwarm.firstHit?.isEnemy || infoHeavy.firstHit?.isEnemy, 'at least one ball intercepts the lane');
+  if (infoSwarm.firstHit?.isEnemy && infoHeavy.firstHit?.isEnemy) {
+    assert.ok(
+      infoSwarm.firstHit.interceptPoint.x < infoHeavy.firstHit.interceptPoint.x,
+      `faster swarm should intercept earlier (x=${infoSwarm.firstHit.interceptPoint.x} < ${infoHeavy.firstHit.interceptPoint.x})`,
+    );
+  }
+  // Verify the predicted intercept agrees with a real Swarm simulation (hits the enemy!)
+  const realSwarm = createSimulation(lvl, { seed: 1, loadout: ['swarm'] });
+  const preHp = realSwarm.enemies[0].hp;
+  launch(realSwarm, 0);
+  for (let i = 0; i < 90 && realSwarm.enemies[0].hp === preHp; i++) stepSimulation(realSwarm, 1 / 60);
+  assert.equal(realSwarm.enemies[0].hp < preHp, Boolean(infoSwarm.firstHit?.isEnemy));
+});
+
 test('Aegis Scarab shield blocks Piercer pass-through in sim and preview until broken', () => {
   const lvl = makeTestLevel({
     burst: 4,

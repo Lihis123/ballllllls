@@ -13,6 +13,7 @@ export class RenderCache {
     this.tiles = new Map();
     this.badges = new Map();
     this.shields = new Map();
+    this.armors = new Map();
     this.cracks = new Map();
     this.flashes = new Map();
     this.portals = new Map();
@@ -36,6 +37,7 @@ export class RenderCache {
     this.tiles.clear();
     this.badges.clear();
     this.shields.clear();
+    this.armors.clear();
     this.balls.clear();
     this.floaters.clear();
   }
@@ -44,6 +46,7 @@ export class RenderCache {
     this.tiles.clear();
     this.badges.clear();
     this.shields.clear();
+    this.armors.clear();
     this.cracks.clear();
     this.flashes.clear();
     this.portals.clear();
@@ -140,6 +143,38 @@ export class RenderCache {
     entry = { canvas: cvs, w: tw + pad * 2, h: pillH + pad * 2 };
     if (this.shields.size > 120) this.shields.clear();
     this.shields.set(key, entry);
+    return entry;
+  }
+
+  armorBadge(skinId, armor, hPx) {
+    const n = Math.max(1, Math.ceil(armor));
+    const h = Math.max(16, Math.round(hPx));
+    const key = `A:${skinId}:${n}:${h}`;
+    let entry = this.armors.get(key);
+    if (entry) return entry;
+    const txt = `A${n}`;
+    const fontPx = Math.max(9, Math.round(h * 0.19));
+    const pillH = Math.max(11, Math.round(h * 0.27));
+    const probe = this._probe();
+    probe.font = `800 ${fontPx}px system-ui, sans-serif`;
+    const tw = Math.ceil(probe.measureText(txt).width + Math.max(8, h * 0.17));
+    const pad = 2;
+    const cvs = makeCanvas(tw + pad * 2, pillH + pad * 2);
+    const c = cvs.getContext('2d');
+    rr(c, pad, pad, tw, pillH, Math.max(4, Math.round(pillH * 0.42)));
+    c.fillStyle = 'rgba(46, 54, 78, 0.90)';
+    c.fill();
+    c.strokeStyle = '#d7deea';
+    c.lineWidth = Math.max(1.1, h * 0.022);
+    c.stroke();
+    c.font = `800 ${fontPx}px system-ui, sans-serif`;
+    c.fillStyle = '#eef4ff';
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillText(txt, pad + tw / 2, pad + pillH / 2 + 0.5);
+    entry = { canvas: cvs, w: tw + pad * 2, h: pillH + pad * 2 };
+    if (this.armors.size > 64) this.armors.clear();
+    this.armors.set(key, entry);
     return entry;
   }
 

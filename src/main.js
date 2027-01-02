@@ -6,7 +6,7 @@ import { ENEMY_TYPES, ENEMY_MAP } from './enemies.js';
 import { INVASION_LEVELS, INVASION_CHAPTERS, invasionLevelById } from './invasionLevels.js';
 import {
   createSimulation, launch, stepSimulation, previewTrajectory, remainingDestructible, remainingTargets, remainingEnemies,
-  FIELD_W, FIELD_H, CELL, GRID_TOP, BALL_R, SHOOTER, clamp, MAX_AIM_DEG,
+  FIELD_W, FIELD_H, CELL, GRID_TOP, BALL_R, SHOOTER, clamp, MAX_AIM_DEG, BURST_SPREAD_DEG,
 } from './engine.js';
 import { getShape } from './shapes.js';
 import { drawSingularityLauncher } from './render/launcher.js';
@@ -46,6 +46,7 @@ import {
   GRAPHICS_DEFAULT_VERSION,
   migrateSavedGraphicsSettings,
   particleDensityScale,
+  resolveAudioSettings,
   QualityGovernor,
 } from './render/settings.js';
 import { ParticlePool, trailEmitChance } from './render/particles.js';
@@ -71,11 +72,17 @@ const invasionProgress = Object.assign({ stars: {}, scores: {} }, store.get('bbb
 function saveInvasionProgress() { store.set('bbb_invasion_progress', invasionProgress); }
 const savedSettings = store.get('bbb_settings', {});
 const { settings: gfxSettings, migrated: gfxMigrated } = migrateSavedGraphicsSettings(savedSettings);
+const audioDefaults = resolveAudioSettings(savedSettings);
 const settings = Object.assign(
-  { sound: true, speedIdx: 0, loadout: null, playerName: '', soloGauntletLock: false, lastGameConfig: null },
+  { sound: true, sfx: true, music: true, speedIdx: 0, loadout: null, playerName: '', soloGauntletLock: false, lastGameConfig: null },
   savedSettings,
   gfxSettings,
+  audioDefaults,
 );
+let preMuteAudio = {
+  sfx: settings.sfx || !settings.music,
+  music: settings.music,
+};
 settings.lastGameConfig = sanitizeGameConfig(savedSettings.lastGameConfig);
 if (gfxMigrated) store.set('bbb_settings', settings);
 const fpsOverride = new URLSearchParams(location.search).get('fps') === '1';
@@ -127,7 +134,7 @@ const AudioSys = {
     } catch {}
   },
   tone(freq, dur = 0.12, type = 'sine', vol = 0.3, slideTo = null, delay = 0) {
-    if (!settings.sound || !this.ctx) return;
+    if (!settings.sfx || !this.ctx) return;
     const t = this.ctx.currentTime + delay;
     const o = this.ctx.createOscillator(), g = this.ctx.createGain();
     o.type = type; o.frequency.setValueAtTime(freq, t);
@@ -136,7 +143,7 @@ const AudioSys = {
     o.connect(g).connect(this.master); o.start(t); o.stop(t + dur + 0.02);
   },
   noise(dur = 0.4, vol = 0.5, freq = 800, delay = 0) {
-    if (!settings.sound || !this.ctx) return;
+    if (!settings.sfx || !this.ctx) return;
     const t = this.ctx.currentTime + delay;
     const len = Math.floor(this.ctx.sampleRate * dur);
     const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
@@ -153,6 +160,8 @@ const AudioSys = {
     this.tone(320 + Math.min(combo, 12) * 45, 0.06, 'square', 0.10);
   },
   death(combo = 1) { this.tone(520 + Math.min(combo, 12) * 40, 0.12, 'triangle', 0.22, 980); },
+  shatterSnd() { this.tone(1480, 0.09, 'triangle', 0.15, 2240); this.tone(1980, 0.11, 'sine', 0.12, 960, 0.03); },
+  shieldBreakSnd() { this.tone(1080, 0.10, 'sawtooth', 0.13, 380); this.tone(1620, 0.12, 'triangle', 0.16, 2320, 0.03); },
   explosion(big = false) { if (SampleBank.play('explosion', big ? 0.9 : 0.7, big ? 0.82 : 1)) return; this.noise(big ? 0.7 : 0.4, big ? 0.7 : 0.45, big ? 500 : 900); this.tone(90, 0.35, 'sine', 0.5, 40); },
   launchSnd() { if (SampleBank.play('launch', 0.65)) return; this.noise(0.25, 0.25, 2400); this.tone(220, 0.3, 'sawtooth', 0.12, 660); },
   portalSnd() { if (SampleBank.play('portal', 0.55)) return; this.tone(880, 0.25, 'sine', 0.2, 1760); },
@@ -196,10 +205,10 @@ const SampleBank = {
     this.initStarted = true;
     for (const [k, u] of Object.entries(SFX_URLS)) this.buffers[k] = await this.load(u);
     this.musicBuffer = await this.load('assets/audio/music.mp3');
-    if (settings.sound) this.startMusic();
+    if (settings.music) this.startMusic();
   },
   play(key, vol = 0.5, rate = 1) {
-    if (!settings.sound || !AudioSys.ctx) return false;
+    if (!settings.sfx || !AudioSys.ctx) return false;
     const b = this.buffers[key];
     if (!b) return false;
     try {
@@ -211,7 +220,7 @@ const SampleBank = {
     } catch { return false; }
   },
   startMusic() {
-    if (!this.musicBuffer || this.musicSrc || !settings.sound || !AudioSys.ctx) return;
+    if (!this.musicBuffer || this.musicSrc || !settings.music || !AudioSys.ctx) return;
     try {
       const src = AudioSys.ctx.createBufferSource();
       src.buffer = this.musicBuffer; src.loop = true;
@@ -311,8 +320,14 @@ function processEvents(evs) {
   let hits = 0;
   for (const e of evs) {
     switch (e.kind) {
-      case 'hit': sparks(e.x, e.y); if (++hits <= 3) AudioSys.hit(); break;
+      case 'hit': sparks(e.x, e.y); if (++hits <= 3) AudioSys.hit(sim?.combo || 1); break;
       case 'blastHit': sparks(e.x, e.y, '#ffb37a', 5); break;
+      case 'shatter':
+        ringFx(e.x, e.y, 74, '#a8ecff', 0.36);
+        burstFx(e.x, e.y, '#a8ecff', 14, 260, 0.46, 3.8);
+        burstFx(e.x, e.y, '#ffffff', 6, 180, 0.30, 2.8);
+        AudioSys.shatterSnd();
+        break;
       case 'death': {
         const def = BLOCK_MAP[e.gid];
         burstFx(e.x, e.y, def ? def.color[0] : '#fff', 16, 300, 0.6, 4.5);
@@ -359,7 +374,17 @@ function processEvents(evs) {
         if (zapLines.length > 20) zapLines.splice(0, zapLines.length - 20);
         AudioSys.tone(1200, 0.08, 'sawtooth', 0.1, 300);
         break;
-      case 'shieldHit': sparks(e.x, e.y, '#8ab8ff', 4); AudioSys.tone(900, 0.07, 'sine', 0.12); break;
+      case 'shieldHit':
+        sparks(e.x, e.y, '#8ab8ff', 4);
+        if (e.shieldLeft <= 0) {
+          ringFx(e.x, e.y, 78, '#8ad8ff', 0.42);
+          burstFx(e.x, e.y, '#a8e4ff', 14, 280, 0.45, 3.6);
+          floatFx(e.x, e.y - 22, 'SHIELD BREAK', '#9ee2ff', 16);
+          AudioSys.shieldBreakSnd();
+        } else {
+          AudioSys.tone(900, 0.07, 'sine', 0.12);
+        }
+        break;
       case 'absorb': sparks(e.x, e.y, '#ffe8b8', 3); break;
       case 'clang': sparks(e.x, e.y, '#cfd6dd', 3); AudioSys.clang(); break;
       case 'phased': sparks(e.x, e.y, '#d8b8ff', 3); break;
@@ -370,13 +395,20 @@ function processEvents(evs) {
       case 'enemyHit': {
         const def = ENEMY_MAP[e.typeId];
         sparks(e.x, e.y, def?.glow || '#5ce1ff', 5);
-        if (++hits <= 3) AudioSys.hit(2);
+        if (++hits <= 3) AudioSys.hit(Math.max(2, sim?.combo || 2));
         break;
       }
       case 'enemyShieldHit':
         sparks(e.x, e.y, '#8ab8ff', 6);
         ringFx(e.x, e.y, 44, '#8ab8ff', 0.28);
-        AudioSys.tone(920, 0.08, 'sine', 0.14);
+        if (e.shieldLeft <= 0) {
+          ringFx(e.x, e.y, 84, '#8ad8ff', 0.44);
+          burstFx(e.x, e.y, '#a8e4ff', 16, 300, 0.48, 3.8);
+          floatFx(e.x, e.y - 24, 'SHIELD BREAK', '#9ee2ff', 17);
+          AudioSys.shieldBreakSnd();
+        } else {
+          AudioSys.tone(920, 0.08, 'sine', 0.14);
+        }
         break;
       case 'enemyShieldRegen':
         ringFx(e.x, e.y, 42, '#5cb4ff', 0.4);
@@ -413,6 +445,12 @@ function processEvents(evs) {
       case 'bounce': break;
       case 'wallBounce': sparks(e.x, e.y, '#8ce8ff', 3); break;
       case 'deflectHit': sparks(e.x, e.y, '#ffd8a8', 3); break;
+      case 'win':
+        ringFx(FIELD_W / 2, 420, 260, '#ffd23f', 0.65);
+        ringFx(FIELD_W / 2, 420, 180, '#5ce1ff', 0.55);
+        burstFx(FIELD_W / 2, 420, '#ffd23f', 22, 340, 0.72, 4.4);
+        burstFx(FIELD_W / 2, 420, '#5ce1ff', 16, 300, 0.68, 4.0);
+        break;
       case 'launch': AudioSys.launchSnd(); break;
     }
   }
@@ -606,6 +644,8 @@ function enterSpectate(playerId, name = '') {
     savedView = { sim, currentLevel, aimAngle, mode, resultShown };
   }
   spectating = true;
+  hoveredEntity = null;
+  hideFieldIntel();
   spectateTargetId = playerId;
   spectateTargetName = name || ctx?.name || 'Player';
   if (ctx) ctx.name = spectateTargetName;
@@ -765,17 +805,51 @@ function refreshModeHud() {
 }
 
 let levelStartAt = 0;
-function resetSim(level, announce = false) {
+let lastShot = { key: '', angle: 0 };
+let lastShotPreviewCache = { key: '', pts: [] };
+let hoveredEntity = null;
+let lastIntelKey = '';
+let lastComboShown = 0;
+let comboPopFlip = false;
+const MAX_BURST_SPREAD_DEG = Math.max(...BURST_SPREAD_DEG.map(Math.abs));
+
+function boardAimKey(level) {
+  if (!level) return '';
+  if (level._endless) return `endless:${level._seed || 0}:${level.id}`;
+  if (provingForge || (level.id >= 9100 && level.id <= 9300)) {
+    const sig = (level.rows || []).map(r => r.join(',')).join('|');
+    return `forge:${level.id}:${sig}`;
+  }
+  return `${activeGameMode()}:${level.id}:${level.burst}`;
+}
+
+function hideFieldIntel() {
+  lastIntelKey = '';
+  const el = $('field-intel');
+  if (el) el.classList.add('hidden');
+}
+
+function resetSim(level, announce = false, { preserveAim = false } = {}) {
   const locked = lockedAllocationFor(level);
   sim = createSimulation(level, {
     seed: 1,
     loadout: locked ? null : mixBallTypes(level.burst, uiSelectedTypes),
     allocation: locked || null,
   });
-  aimAngle = 0; resultShown = false; resultTimer = -1; paused = false; simAccum = 0;
+  const bKey = boardAimKey(level);
+  if (preserveAim === 'current') {
+    aimAngle = clamp(aimAngle, -MAX_AIM_DEG, MAX_AIM_DEG);
+  } else if (preserveAim === 'lastShot' && lastShot.key && lastShot.key === bKey) {
+    aimAngle = clamp(lastShot.angle, -MAX_AIM_DEG, MAX_AIM_DEG);
+  } else {
+    aimAngle = 0;
+    if (lastShot.key && lastShot.key !== bKey) lastShot = { key: '', angle: 0 };
+  }
+  resultShown = false; resultTimer = -1; paused = false; simAccum = 0;
+  hoveredEntity = null; hideFieldIntel();
   particlePool.clear(); ballTrails.clear(); rings = []; floaters = []; zapLines = []; flashes = []; shake = 0;
   launcherPulse = 0; launcherDockSlide = 0; launcherAimCharge = 0; launcherLastColor = '#5ce1ff';
-  previewCache.key = ''; bgDirty = true; pauseFrameRendered = false; introDone = false;
+  previewCache.key = ''; lastShotPreviewCache.key = ''; bgDirty = true; pauseFrameRendered = false; introDone = false;
   levelStartAt = performance.now();
   if (announce) {
     floatFx(FIELD_W / 2, 665, (level.name || '').toUpperCase(), '#ffffff', 30);
@@ -836,7 +910,10 @@ function showGameUI(on) {
   $('controls').classList.toggle('hidden', !on || spectating);
   $('loadout').classList.toggle('hidden', !on);
   $('race-bar').classList.toggle('hidden', !(on && mode === 'race' && raceRoom));
-  if (!on || spectating) $('aim-banner').classList.add('hidden');
+  if (!on || spectating) {
+    $('aim-banner').classList.add('hidden');
+    hideFieldIntel();
+  }
   syncFpsHudVisibility();
   resize(); // stage size just changed — refit the field in the same frame
 }
@@ -918,7 +995,7 @@ function applySelectedTypes(types) {
   uiSelectedTypes = sanitizeSelectedTypes(types);
   settings.loadout = uiSelectedTypes; saveSettings();
   const a = aimAngle;
-  resetSim(currentLevel);
+  resetSim(currentLevel, false, { preserveAim: 'current' });
   setAim(a);
 }
 function toggleBallType(id) {
@@ -1008,15 +1085,42 @@ function buildLoadoutUI() {
   refreshLoadoutUI();
 }
 let dragging = false;
+function hitTestFieldEntity(px, py) {
+  if (!sim || sim.phase !== 'aim') return null;
+  if (sim.enemies && sim.enemies.length) {
+    for (let i = sim.enemies.length - 1; i >= 0; i--) {
+      const e = sim.enemies[i];
+      if (!e.alive) continue;
+      const dx = px - e.x, dy = py - e.y;
+      const rrE = e.r + 5;
+      if (dx * dx + dy * dy <= rrE * rrE) return { kind: 'enemy', ref: e };
+    }
+  }
+  for (let i = sim.blocks.length - 1; i >= 0; i--) {
+    const b = sim.blocks[i];
+    if (!b.alive) continue;
+    if (px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) {
+      return { kind: 'block', ref: b };
+    }
+  }
+  return null;
+}
 canvas.addEventListener('pointerdown', e => {
   AudioSys.ensure();
   if (screen !== 'game' || !sim || sim.phase !== 'aim' || paused) return;
-  dragging = true; canvas.setPointerCapture(e.pointerId);
+  dragging = true; hoveredEntity = null; canvas.setPointerCapture(e.pointerId);
   aimFromPointer(e);
 });
-canvas.addEventListener('pointermove', e => { if (dragging) aimFromPointer(e); });
+canvas.addEventListener('pointermove', e => {
+  if (dragging) { aimFromPointer(e); return; }
+  if (screen === 'game' && sim && sim.phase === 'aim' && !paused && !spectating && e.pointerType !== 'touch') {
+    const p = toLogical(e.clientX, e.clientY);
+    hoveredEntity = hitTestFieldEntity(p.x, p.y);
+  }
+});
 canvas.addEventListener('pointerup', () => { dragging = false; });
 canvas.addEventListener('pointercancel', () => { dragging = false; });
+canvas.addEventListener('pointerleave', () => { hoveredEntity = null; });
 canvas.addEventListener('contextmenu', e => e.preventDefault());
 function aimFromPointer(e) {
   const p = toLogical(e.clientX, e.clientY);
@@ -1029,6 +1133,9 @@ function launchSim() {
   AudioSys.ensure();
   if (spectating) return;
   if (!sim || sim.phase !== 'aim' || paused) return;
+  lastShot = { key: boardAimKey(currentLevel), angle: aimAngle };
+  hoveredEntity = null;
+  hideFieldIntel();
   simAccum = 0;
   launch(sim, aimAngle);
   streamSpectateLaunch(aimAngle);
@@ -1059,7 +1166,7 @@ function retryCurrentLevel() {
     return;
   }
   if (action === 'reset') {
-    resetSim(currentLevel, true);
+    resetSim(currentLevel, true, { preserveAim: 'lastShot' });
     return;
   }
   if (action === 'reset-count-attempt') {
@@ -1074,7 +1181,7 @@ function retryCurrentLevel() {
     } else if (gm === 'forge-duel' && provingForge) {
       forgeProveAttempts += 1;
     }
-    resetSim(currentLevel, true);
+    resetSim(currentLevel, true, { preserveAim: 'lastShot' });
     return;
   }
   if (action === 'forfeit-retry') {
@@ -1089,7 +1196,7 @@ function retryCurrentLevel() {
         soloSession.score += stageScore;
         soloSession.lives = livesLeft;
       }
-      resetSim(currentLevel, true);
+      resetSim(currentLevel, true, { preserveAim: 'lastShot' });
       if (isMP) updateRaceBar();
       AudioSys.failSnd();
       floatFx(FIELD_W / 2, 340, `BURST FORFEITED · ♥ ${livesLeft} LEFT`, '#ff5c7a', 20);
@@ -1099,7 +1206,7 @@ function retryCurrentLevel() {
       raceStageAttempts += 1;
       raceClient.reportAttempt({ stageIndex: raceStageIndex, outcome: 'failed', score: stageScore, attemptsDelta: 1 });
       if (mpModeState) mpModeState.score += stageScore;
-      resetSim(currentLevel, true);
+      resetSim(currentLevel, true, { preserveAim: 'lastShot' });
       updateRaceBar();
       AudioSys.failSnd();
       floatFx(FIELD_W / 2, 340, `BURST FORFEITED (${raceStageAttempts}/${FORGE_MAX_ATTEMPTS})`, '#ff5c7a', 20);
@@ -1161,21 +1268,86 @@ window.addEventListener('keydown', e => {
     }
   } else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
     if (document.activeElement?.closest?.('[role="tablist"]')) return;
+    if (screen !== 'game') return;
     e.preventDefault();
-    setAim(aimAngle + (e.code === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? 5 : 1));
-  } else if (e.code === 'KeyR' && screen === 'game') {
+    const step = e.shiftKey ? 5 : e.altKey ? 0.25 : 1;
+    setAim(aimAngle + (e.code === 'ArrowRight' ? 1 : -1) * step);
+  } else if (e.code === 'KeyR' && screen === 'game' && !e.ctrlKey && !e.metaKey && !e.altKey) {
     retryCurrentLevel();
+  } else if (e.code === 'KeyF' && screen === 'game' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    cycleGameSpeed();
+  } else if (e.code === 'KeyM' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    toggleMasterMute();
+  } else if (!e.ctrlKey && !e.metaKey && !e.altKey && screen === 'game' && sim?.phase === 'aim' && !paused && !spectating && /^Digit[1-8]$/.test(e.code)) {
+    const idx = Number(e.code.slice(5)) - 1;
+    const bt = BALL_TYPES[idx];
+    if (bt) {
+      e.preventDefault();
+      AudioSys.ensure();
+      loadoutHoverId = bt.id;
+      toggleBallType(bt.id);
+    }
   }
 });
 
 // ---------------- screens & flow ----------------
+function syncAudioState() {
+  settings.sound = Boolean(settings.sfx || settings.music);
+  const btnSound = $('btn-sound');
+  if (btnSound) {
+    btnSound.textContent = settings.sound ? '♪' : '✕';
+    btnSound.classList.toggle('off', !settings.sound);
+    btnSound.setAttribute('aria-label', settings.sound ? 'Mute sound' : 'Unmute sound');
+  }
+  const sfxEl = $('opt-sfx');
+  if (sfxEl) sfxEl.checked = Boolean(settings.sfx);
+  const musicEl = $('opt-music');
+  if (musicEl) musicEl.checked = Boolean(settings.music);
+  if (settings.music) {
+    if (AudioSys.ctx) SampleBank.startMusic();
+  } else {
+    SampleBank.stopMusic();
+  }
+}
+function toggleMasterMute() {
+  if (settings.sfx || settings.music) {
+    preMuteAudio = { sfx: settings.sfx, music: settings.music };
+    settings.sfx = false;
+    settings.music = false;
+  } else {
+    const restoreSfx = preMuteAudio.sfx || (!preMuteAudio.sfx && !preMuteAudio.music);
+    settings.sfx = restoreSfx;
+    settings.music = preMuteAudio.music;
+  }
+  settings.sound = Boolean(settings.sfx || settings.music);
+  saveSettings();
+  syncAudioState();
+  if (settings.sound) {
+    AudioSys.ensure();
+    if (settings.music) SampleBank.startMusic();
+    if (settings.sfx) AudioSys.tone(880, 0.1, 'triangle', 0.2);
+  }
+}
+function cycleGameSpeed() {
+  if (spectating) return;
+  settings.speedIdx = (settings.speedIdx + 1) % SPEEDS.length; saveSettings(); refreshMenuProgress();
+  streamSpectateSpeed(SPEEDS[settings.speedIdx]);
+  AudioSys.ensure(); AudioSys.tone(700, 0.07, 'square', 0.15);
+}
 function refreshMenuProgress() {
   const cleared = Object.keys(progress.stars).length;
-  $('menu-progress').textContent = cleared
-    ? `Progress: ${cleared}/${LEVELS.length} levels cleared · Next up: Level ${Math.min(progress.unlocked, LEVELS.length)}`
+  const nextLv = Math.min(progress.unlocked, LEVELS.length);
+  const invClears = Object.keys(invasionProgress.stars || {}).length;
+  const btnPlay = $('btn-play');
+  if (btnPlay) btnPlay.textContent = nextLv > 1 ? `▶ PLAY · LV ${nextLv}` : '▶ PLAY';
+  const parts = [];
+  if (cleared) parts.push(`Campaign: ${cleared}/${LEVELS.length}`);
+  if (invClears) parts.push(`Invasion: ${invClears}/${INVASION_LEVELS.length}`);
+  if (cleared) parts.push(`Next: Level ${nextLv}`);
+  $('menu-progress').textContent = parts.length
+    ? parts.join(' · ')
     : `${LEVELS.length} levels · 100 block types · 1 burst each`;
-  $('btn-sound').textContent = settings.sound ? '♪' : '✕';
-  $('btn-sound').classList.toggle('off', !settings.sound);
+  syncAudioState();
   $('btn-speed').textContent = `${SPEEDS[settings.speedIdx]}×`;
   syncFpsHudVisibility();
 }
@@ -1186,6 +1358,9 @@ function leaveToMenuOrEditor() {
 }
 function gotoMenu() {
   provingForge = false;
+  lastShot = { key: '', angle: 0 };
+  hoveredEntity = null;
+  hideFieldIntel();
   screen = 'menu'; paused = false;
   showGameUI(false); openScreen('screen-menu');
   resetSim(LEVELS[Math.min(progress.unlocked - 1, LEVELS.length - 1)] || LEVELS[0]);
@@ -1229,7 +1404,11 @@ $('btn-endless').addEventListener('click', () => {
 });
 $('btn-modes').addEventListener('click', () => { AudioSys.ensure(); syncSoloModeSettingsUI(); openScreen('screen-modes'); });
 $('btn-invasion-hub')?.addEventListener('click', () => { AudioSys.ensure(); openInvasionHub(); });
-$('btn-invasion-play-first')?.addEventListener('click', () => { AudioSys.ensure(); startSoloMode('invasion'); });
+$('btn-invasion-play-first')?.addEventListener('click', () => {
+  AudioSys.ensure();
+  const nextInv = INVASION_LEVELS.find(l => !invasionProgress.stars[l.id]) || INVASION_LEVELS[0];
+  startInvasionLevel(nextInv.id);
+});
 $('btn-leaderboard').addEventListener('click', () => { AudioSys.ensure(); openLeaderboard(); });
 document.querySelectorAll('.solo-mode-btn').forEach(b => {
   b.addEventListener('click', () => startSoloMode(b.dataset.mode));
@@ -1247,11 +1426,7 @@ $('btn-pause').addEventListener('click', pauseGame);
 $('btn-resume').addEventListener('click', resumeGame);
 $('btn-restart').addEventListener('click', () => { hideScreens(); paused = false; retryCurrentLevel(); });
 $('btn-quit').addEventListener('click', leaveToMenuOrEditor);
-$('btn-sound').addEventListener('click', () => {
-  settings.sound = !settings.sound; saveSettings(); refreshMenuProgress(); syncSettingsUI();
-  if (settings.sound) { AudioSys.ensure(); SampleBank.startMusic(); AudioSys.tone(880, 0.1, 'triangle', 0.2); }
-  else SampleBank.stopMusic();
-});
+$('btn-sound').addEventListener('click', toggleMasterMute);
 
 // ---------------- settings UI ----------------
 function drawSettingsPreview() {
@@ -1279,8 +1454,7 @@ function syncSettingsUI() {
   });
   const shakeEl = $('opt-screenshake');
   if (shakeEl) shakeEl.checked = Boolean(settings.screenshake);
-  const soundEl = $('opt-sound');
-  if (soundEl) soundEl.checked = Boolean(settings.sound);
+  syncAudioState();
   const fpsEl = $('opt-showfps');
   if (fpsEl) fpsEl.checked = Boolean(settings.showFps);
   syncFpsHudVisibility();
@@ -1325,24 +1499,26 @@ $('opt-screenshake')?.addEventListener('change', e => {
   settings.screenshake = e.target.checked;
   saveSettings();
 });
-$('opt-sound')?.addEventListener('change', e => {
-  settings.sound = e.target.checked;
+$('opt-sfx')?.addEventListener('change', e => {
+  settings.sfx = e.target.checked;
+  if (settings.sfx) preMuteAudio.sfx = true;
   saveSettings();
-  refreshMenuProgress();
-  if (settings.sound) { AudioSys.ensure(); SampleBank.startMusic(); }
-  else SampleBank.stopMusic();
+  syncAudioState();
+  if (settings.sfx) { AudioSys.ensure(); AudioSys.tone(880, 0.08, 'triangle', 0.18); }
+});
+$('opt-music')?.addEventListener('change', e => {
+  settings.music = e.target.checked;
+  if (settings.music) preMuteAudio.music = true;
+  saveSettings();
+  if (settings.music) AudioSys.ensure();
+  syncAudioState();
 });
 $('opt-showfps')?.addEventListener('change', e => {
   settings.showFps = e.target.checked;
   saveSettings();
   syncSettingsUI();
 });
-$('btn-speed').addEventListener('click', () => {
-  if (spectating) return;
-  settings.speedIdx = (settings.speedIdx + 1) % SPEEDS.length; saveSettings(); refreshMenuProgress();
-  streamSpectateSpeed(SPEEDS[settings.speedIdx]);
-  AudioSys.ensure(); AudioSys.tone(700, 0.07, 'square', 0.15);
-});
+$('btn-speed').addEventListener('click', cycleGameSpeed);
 $('btn-spectate-exit').addEventListener('click', exitSpectate);
 $('btn-result-spectate').addEventListener('click', () => {
   const watchable = getWatchablePlayers();
@@ -1448,6 +1624,15 @@ function buildInvasionHub(chapter = activeInvasionChapter) {
   const totalLvls = INVASION_LEVELS.length;
   const sumEl = $('invasion-summary');
   if (sumEl) sumEl.textContent = `${totals.clears}/${totalLvls} cleared · ★ ${totals.stars}/${totalLvls * 3}`;
+  const playFirstBtn = $('btn-invasion-play-first');
+  if (playFirstBtn) {
+    const nextInv = INVASION_LEVELS.find(l => !invasionProgress.stars[l.id]) || INVASION_LEVELS[0];
+    playFirstBtn.textContent = totals.clears >= totalLvls
+      ? '▶ REPLAY FROM LEVEL 1'
+      : nextInv.demoNumber > 1
+        ? `▶ CONTINUE LEVEL ${nextInv.demoNumber}`
+        : '▶ PLAY FROM LEVEL 1';
+  }
 
   document.querySelectorAll('#invasion-chapters .chapter-tab').forEach(btn => {
     btn.setAttribute('aria-selected', String(btn.dataset.range === activeInvasionChapter));
@@ -1549,7 +1734,7 @@ function startSoloMode(gm) {
   };
   if (gm === 'invasion') soloSession.levelIds = buildSoloStages(gm);
   if (gm === 'score-rush') soloSession.levelIds = buildSoloStages(gm, { levelCount: 5, seed });
-  if (gm === 'gauntlet') soloSession.levelIds = buildSoloStages(gm, { levelCount: 10, startLevel: Math.min(progress.unlocked, 91) });
+  if (gm === 'gauntlet') soloSession.levelIds = buildSoloStages(gm, { levelCount: 10, startLevel: Math.min(progress.unlocked, Math.max(1, LEVELS.length - 9)) });
   if (gm === 'target-hunt') soloSession.levelIds = buildSoloStages(gm, { levelCount: 5, seed });
   loadSoloStage();
 }
@@ -1560,14 +1745,22 @@ function updateResultProgress(win) {
   const fill = $('result-progress-fill');
   const label = $('result-progress-label');
   if (!wrap || !fill || !label || !sim) return;
-  if (win || sim.targetGids || !sim.totalDestructible) {
+  const totalBlocks = sim.totalDestructible || 0;
+  const totalEnemies = sim.totalEnemies || 0;
+  const total = totalBlocks + totalEnemies;
+  if (win || sim.targetGids || !total) {
     wrap.classList.add('hidden');
     return;
   }
-  const rem = remainingDestructible(sim);
-  const pct = clamp(Math.round(((sim.totalDestructible - rem) / sim.totalDestructible) * 100), 0, 100);
+  const remBlocks = remainingDestructible(sim);
+  const remEnemies = remainingEnemies(sim);
+  const remTotal = remBlocks + remEnemies;
+  const pct = clamp(Math.round(((total - remTotal) / total) * 100), 0, 100);
   fill.style.width = `${pct}%`;
-  label.textContent = `${pct}% cleared · ${rem} block${rem === 1 ? '' : 's'} left`;
+  const parts = [];
+  if (remBlocks > 0 || totalEnemies === 0) parts.push(`${remBlocks} block${remBlocks === 1 ? '' : 's'}`);
+  if (remEnemies > 0) parts.push(`${remEnemies} enem${remEnemies === 1 ? 'y' : 'ies'}`);
+  label.textContent = `${pct}% cleared · ${parts.join(' & ')} left`;
   wrap.classList.remove('hidden');
 }
 function setResultScore(scoreText, bestCombo = 0) {
@@ -1701,6 +1894,7 @@ function showModeResult(gm, win) {
       + ` Running total ${runningTotal.toLocaleString()} · Board ${idx + 1}/${total}.`
       + (isFinal ? (isMP ? ' Waiting for final standings…' : ' Run complete — start a new one from the modes menu!') : '');
     if (!isFinal) advanceNext('NEXT BOARD\u00A0›');
+    else if (!isMP) showNext('PLAY AGAIN ↻', () => startSoloMode('score-rush'));
     if (!isMP && isFinal && soloSession) {
       submitOnlineScore('score-rush', { score: soloSession.score, clears: soloSession.clears });
     }
@@ -1718,8 +1912,9 @@ function showModeResult(gm, win) {
       title.textContent = isFinal ? 'GAUNTLET COMPLETE!' : 'BOARD CLEAR!';
       starsEl.innerHTML = '★'.repeat(Math.max(1, computeStars()));
       $('result-text').textContent = `Cleared with ♥ ${livesNow} ${livesNow === 1 ? 'life' : 'lives'} left · +${stageScore.toLocaleString()} pts. Board ${idx + 1}/${total}.`
-        + (isFinal ? (isMP ? ' Waiting for final standings…' : ' Ladder complete — on to the modes menu!') : '');
+        + (isFinal ? (isMP ? ' Waiting for final standings…' : ' Ladder complete!') : '');
       if (!isFinal) advanceNext('NEXT BOARD\u00A0›');
+      else if (!isMP) showNext('PLAY AGAIN ↻', () => startSoloMode('gauntlet'));
       if (!isMP && isFinal && soloSession) {
         submitOnlineScore('gauntlet', { clears: soloSession.clears, score: soloSession.score });
       }
@@ -1729,12 +1924,15 @@ function showModeResult(gm, win) {
       starsEl.innerHTML = '<span class="dim-star">✕</span>';
       $('result-text').textContent = livesNow > 0
         ? `${rem} block${rem === 1 ? '' : 's'} survived. That cost a heart — ♥ ${livesNow} left. Same board, try again.`
-        : `Out of hearts on board ${idx + 1}/${total}. ${isMP ? 'Click any surviving player above or press Spectate to watch live.' : 'The Gauntlet run is over — back to the modes menu!'}`;
+        : `Out of hearts on board ${idx + 1}/${total}. ${isMP ? 'Click any surviving player above or press Spectate to watch live.' : 'The Gauntlet run is over — ready for another attempt?'}`;
       if (livesNow > 0) {
         btnRetry.textContent = `TRY AGAIN (♥ ${livesNow})`;
         btnRetry.classList.remove('hidden');
-      } else if (!isMP && soloSession && (soloSession.clears > 0 || soloSession.score > 0)) {
-        submitOnlineScore('gauntlet', { clears: soloSession.clears, score: soloSession.score });
+      } else {
+        if (!isMP) showNext('PLAY AGAIN ↻', () => startSoloMode('gauntlet'));
+        if (!isMP && soloSession && (soloSession.clears > 0 || soloSession.score > 0)) {
+          submitOnlineScore('gauntlet', { clears: soloSession.clears, score: soloSession.score });
+        }
       }
       AudioSys.failSnd();
     }
@@ -1746,6 +1944,7 @@ function showModeResult(gm, win) {
       starsEl.innerHTML = '★'.repeat(Math.max(1, computeStars()));
       $('result-text').textContent = `Target down in ${bursts} burst${bursts === 1 ? '' : 's'} · +${sim.score.toLocaleString()} pts.` + (isFinal ? (isMP ? ' Waiting for final standings…' : '') : ' Next target awaits.');
       if (!isFinal) advanceNext('NEXT TARGET\u00A0›');
+      else if (!isMP) showNext('PLAY AGAIN ↻', () => startSoloMode('target-hunt'));
       if (!isMP && isFinal && soloSession) {
         submitOnlineScore('target-hunt', { clears: soloSession.clears, score: soloSession.score });
       }
@@ -1778,6 +1977,7 @@ function showModeResult(gm, win) {
       $('result-text').textContent = isMP
         ? `Eliminated at depth ${depthNow}. Click any surviving player above or press Spectate to watch live.`
         : `Endless Duel run over at depth ${depthNow}. Total score ${runningTotal.toLocaleString()} — the daily seed resets tomorrow.`;
+      if (!isMP) showNext('TRY DAILY AGAIN ↻', () => startSoloMode('endless-duel'));
       AudioSys.failSnd();
     }
   } else if (gm === 'forge-duel') {
@@ -1908,8 +2108,14 @@ function showResult() {
     $('result-text').textContent = stars === 3
       ? 'Flawless burst — balls to spare. Beautifully aimed.'
       : 'Every block destroyed in a single burst. The pattern held.';
-    $('btn-next').textContent = currentLevel.id >= LEVELS.length ? 'PLAY AGAIN' : 'NEXT LEVEL\u00A0›';
-    $('btn-next').classList.toggle('hidden', currentLevel.id >= LEVELS.length);
+    if (currentLevel.id >= LEVELS.length) {
+      $('btn-next').textContent = 'PLAY INVASION\u00A0›';
+      $('btn-next').classList.remove('hidden');
+      modeNextAction = () => openInvasionHub();
+    } else {
+      $('btn-next').textContent = 'NEXT LEVEL\u00A0›';
+      $('btn-next').classList.remove('hidden');
+    }
     AudioSys.winSnd();
     // confetti
     burstFx(FIELD_W / 2, 300, '#ffd23f', 40, 380, 1.0, 5);
@@ -2011,8 +2217,8 @@ $('level-chapters')?.addEventListener('keydown', e => {
 // ---------------- block rendering (cached via active skin + RenderCache) ----------------
 function drawBlockShape(c, def, x, y, w, h, o = {}) {
   const {
-    time = 0, hp = def.hp, maxHp = def.hp, shield = 0, flash = 0,
-    lockedActive = false, phased = false, burn = false, poison = false,
+    time = 0, hp = def.hp, maxHp = def.hp, shield = 0, armor = 0, flash = 0,
+    lockedActive = false, phased = false, phasingSoon = false, burn = false, poison = false,
     chill = false, disabled = false, seed = 0, sheenAlpha = 0,
   } = o;
   const fx = def.fx;
@@ -2153,12 +2359,35 @@ function drawBlockShape(c, def, x, y, w, h, o = {}) {
     const sh = sb.h / dprScale;
     c.drawImage(sb.canvas, cx - sw / 2, y + Math.max(2, h * 0.04), sw, sh);
   }
+
+  if (!def.utility && armor > 0) {
+    const ab = renderCache.armorBadge(skin.id, armor, hPx);
+    const aw = ab.w / dprScale;
+    const ah = ab.h / dprScale;
+    c.drawImage(ab.canvas, x + Math.max(2, w * 0.04), y + Math.max(2, h * 0.04), aw, ah);
+  }
+
+  if (phasingSoon) {
+    rr(c, x - 2, y - 2, w + 4, h + 4, rad + 2);
+    c.setLineDash([5, 4]);
+    c.strokeStyle = 'rgba(220, 150, 255, 0.88)';
+    c.lineWidth = 2.4;
+    c.stroke();
+    c.setLineDash([]);
+  }
   c.restore();
 }
 function isPhasedOff(b, time) {
   if (!b.def.fx.phasing) return false;
   const cyc = b.def.fx.phasing.onSec + b.def.fx.phasing.offSec;
   return ((time + b.pulsePhase) % cyc) >= b.def.fx.phasing.onSec;
+}
+function isPhasingSoon(b, time, phased) {
+  const ph = b.def.fx.phasing;
+  if (!ph) return false;
+  const cyc = ph.onSec + ph.offSec;
+  const pos = (((time + b.pulsePhase) % cyc) + cyc) % cyc;
+  return (!phased && pos > ph.onSec - 0.45) || (phased && pos > cyc - 0.45);
 }
 
 // ---------------- main render ----------------
@@ -2206,6 +2435,97 @@ function render(nowMs) {
   // aim preview (memoized — only re-simulates when angle/ballType/arena/blocks change)
   let pendingFirstHit = null;
   if (sim.phase === 'aim' && screen === 'game' && !paused) {
+    // Subtle ±4.4° burst spread cone near the launcher when >1 ball is queued
+    if (sim.pending > 1) {
+      const aimRad = (aimAngle - 90) * (Math.PI / 180);
+      const spreadRad = MAX_BURST_SPREAD_DEG * (Math.PI / 180);
+      const coneR = 178;
+      ctx.save();
+      const arenaPts = arena.points;
+      ctx.beginPath();
+      ctx.moveTo(arenaPts[0][0], arenaPts[0][1]);
+      for (let i = 1; i < arenaPts.length; i++) ctx.lineTo(arenaPts[i][0], arenaPts[i][1]);
+      ctx.closePath();
+      ctx.clip();
+      if (profile.tier < 2) {
+        const cg = ctx.createRadialGradient(SHOOTER.x, SHOOTER.y, 18, SHOOTER.x, SHOOTER.y, coneR);
+        cg.addColorStop(0, 'rgba(92, 225, 255, 0.16)');
+        cg.addColorStop(0.65, 'rgba(92, 225, 255, 0.05)');
+        cg.addColorStop(1, 'rgba(92, 225, 255, 0)');
+        ctx.fillStyle = cg;
+        ctx.beginPath();
+        ctx.moveTo(SHOOTER.x, SHOOTER.y);
+        ctx.arc(SHOOTER.x, SHOOTER.y, coneR, aimRad - spreadRad, aimRad + spreadRad);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.strokeStyle = 'rgba(130, 232, 255, 0.24)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      for (const sgn of [-1, 1]) {
+        const a = aimRad + sgn * spreadRad;
+        ctx.moveTo(SHOOTER.x + Math.cos(a) * 32, SHOOTER.y + Math.sin(a) * 32);
+        ctx.lineTo(SHOOTER.x + Math.cos(a) * coneR, SHOOTER.y + Math.sin(a) * coneR);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Last-shot ghost reference ray on retries of the same board
+    if (!spectating && lastShot.key && lastShot.key === boardAimKey(currentLevel)) {
+      const aimDiff = Math.abs(aimAngle - lastShot.angle);
+      if (aimDiff >= 0.4) {
+        const lsKey = `${lastShot.key}:${lastShot.angle.toFixed(2)}:${sim.spawnQueue?.[0] || 'standard'}:${arena.id}`;
+        if (lastShotPreviewCache.key !== lsKey) {
+          lastShotPreviewCache = {
+            key: lsKey,
+            pts: previewTrajectory(sim.blocks, lastShot.angle, 1, null, {
+              ballType: sim.spawnQueue && sim.spawnQueue[0],
+              arena: sim.arena,
+              unlocked: sim.unlocked,
+              maxDist: 460,
+            }),
+          };
+        }
+        const lpts = lastShotPreviewCache.pts;
+        if (lpts.length > 1) {
+          ctx.save();
+          ctx.setLineDash([6, 8]);
+          ctx.lineCap = 'round';
+          ctx.strokeStyle = 'rgba(255, 148, 122, 0.46)';
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.moveTo(lpts[0].x, lpts[0].y);
+          for (let i = 1; i < lpts.length; i++) {
+            if (lpts[i].jump) ctx.moveTo(lpts[i].x, lpts[i].y);
+            else ctx.lineTo(lpts[i].x, lpts[i].y);
+          }
+          ctx.stroke();
+          ctx.setLineDash([]);
+          const dx = lpts[1].x - lpts[0].x, dy = lpts[1].y - lpts[0].y;
+          const segL = Math.hypot(dx, dy);
+          if (segL > 90) {
+            const dTag = Math.min(165, segL * 0.65);
+            const tx = lpts[0].x + (dx / segL) * dTag;
+            const ty = lpts[0].y + (dy / segL) * dTag;
+            rr(ctx, tx - 21, ty - 10, 42, 20, 7);
+            ctx.fillStyle = 'rgba(26, 10, 26, 0.82)';
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(255, 148, 122, 0.65)';
+            ctx.lineWidth = 1.3;
+            ctx.stroke();
+            ctx.font = '800 10px system-ui';
+            ctx.fillStyle = '#ffb8a3';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('PREV', tx, ty + 0.5);
+            ctx.textBaseline = 'alphabetic';
+          }
+          ctx.restore();
+        }
+      }
+    }
+
     const PREVIEW_MAX_BOUNCES = 4;
     const PREVIEW_MAX_DIST = 1100;
     const FADE_START = PREVIEW_MAX_DIST * 0.28;
@@ -2364,22 +2684,24 @@ function render(nowMs) {
       const dist = Math.abs((b.col * 0.18 + b.row * 0.28) - sheenWave);
       if (dist < 0.26) sheenAlpha = (1 - dist / 0.26) * 0.55;
     }
+    const phased = isPhasedOff(b, sim.time);
+    const phasingSoon = !reducedMotion && isPhasingSoon(b, sim.time, phased);
     if (sc < 1) {
       ctx.save();
       ctx.translate(b.cx, b.cy);
       ctx.scale(sc, sc);
       ctx.translate(-b.cx, -b.cy);
       drawBlockShape(ctx, b.def, b.x, b.y, b.w, b.h, {
-        time: t, hp: b.hp, maxHp: b.maxHp, shield: b.shield, flash: b.flashT,
-        lockedActive: b.locked && !sim.unlocked, phased: isPhasedOff(b, sim.time),
+        time: t, hp: b.hp, maxHp: b.maxHp, shield: b.shield, armor: b.armor, flash: b.flashT,
+        lockedActive: b.locked && !sim.unlocked, phased, phasingSoon,
         burn: b.burnT > 0, poison: b.poisonT > 0 || b.acidT > 0, chill: b.chillT > 0,
         disabled: b.disabled, seed: b.uid, pixelScale: pxScale, sheenAlpha,
       });
       ctx.restore();
     } else {
       drawBlockShape(ctx, b.def, b.x, b.y, b.w, b.h, {
-        time: t, hp: b.hp, maxHp: b.maxHp, shield: b.shield, flash: b.flashT,
-        lockedActive: b.locked && !sim.unlocked, phased: isPhasedOff(b, sim.time),
+        time: t, hp: b.hp, maxHp: b.maxHp, shield: b.shield, armor: b.armor, flash: b.flashT,
+        lockedActive: b.locked && !sim.unlocked, phased, phasingSoon,
         burn: b.burnT > 0, poison: b.poisonT > 0 || b.acidT > 0, chill: b.chillT > 0,
         disabled: b.disabled, seed: b.uid, pixelScale: pxScale, sheenAlpha,
       });
@@ -2613,6 +2935,89 @@ function setDisabled(key, el, on) {
   const val = Boolean(on);
   if (hudCache[key] !== val) { hudCache[key] = val; el.disabled = val; }
 }
+function updateFieldIntel() {
+  const el = $('field-intel');
+  if (!el) return false;
+  if (screen !== 'game' || !sim || sim.phase !== 'aim' || paused || spectating) {
+    if (lastIntelKey) hideFieldIntel();
+    return false;
+  }
+  let subject = null;
+  if (hoveredEntity && hoveredEntity.ref?.alive) {
+    subject = hoveredEntity;
+  } else if (dragging && previewCache.info?.firstHit) {
+    const fh = previewCache.info.firstHit;
+    if (fh.isEnemy && fh.enemy?.alive) subject = { kind: 'enemy', ref: fh.enemy };
+    else if (!fh.isEnemy && fh.alive) subject = { kind: 'block', ref: fh };
+  }
+  if (!subject) {
+    if (lastIntelKey) hideFieldIntel();
+    return false;
+  }
+
+  let key = '';
+  let color = '#5ce1ff';
+  let name = '';
+  let desc = '';
+  let isEnemy = false;
+  let isTarget = false;
+  const pills = [];
+
+  if (subject.kind === 'enemy') {
+    const e = subject.ref;
+    const def = e.def || ENEMY_MAP[e.typeId];
+    isEnemy = true;
+    color = def?.glow || '#ff78b8';
+    name = e.isMini ? `Mini ${def?.name || 'Enemy'}` : (def?.name || 'Enemy');
+    desc = def?.desc || '';
+    pills.push({ text: `HP ${Math.max(0, Math.ceil(e.hp))}`, cls: '' });
+    if (e.shield > 0) pills.push({ text: `S${Math.ceil(e.shield)}`, cls: 'is-shield' });
+    if (e.armor > 0) pills.push({ text: `A${e.armor}`, cls: 'is-armor' });
+    key = `E:${e.uid}:${Math.ceil(e.hp)}:${Math.ceil(e.shield)}`;
+  } else {
+    const b = subject.ref;
+    const def = b.def;
+    isTarget = isTargetBlock(sim.targetGids, b);
+    color = def?.color?.[0] || '#5ce1ff';
+    name = def?.name || 'Block';
+    desc = def?.desc || '';
+    if (isTarget) pills.push({ text: 'TARGET', cls: 'is-target' });
+    if (def?.utility) pills.push({ text: 'UTILITY', cls: '' });
+    else pills.push({ text: `HP ${Math.max(0, Math.ceil(b.hp))}`, cls: '' });
+    if (b.shield > 0) pills.push({ text: `S${Math.ceil(b.shield)}`, cls: 'is-shield' });
+    if (b.armor > 0) pills.push({ text: `A${b.armor}`, cls: 'is-armor' });
+    if (b.locked && !sim.unlocked) pills.push({ text: 'LOCKED', cls: 'is-armor' });
+    key = `B:${b.uid}:${Math.ceil(b.hp)}:${Math.ceil(b.shield)}:${b.locked && !sim.unlocked ? 1 : 0}`;
+  }
+
+  if (key !== lastIntelKey) {
+    lastIntelKey = key;
+    el.classList.toggle('is-enemy', isEnemy);
+    el.classList.toggle('is-target', isTarget);
+    const dot = document.createElement('span');
+    dot.className = 'intel-dot';
+    dot.style.background = color;
+    dot.style.color = color;
+    const nm = document.createElement('span');
+    nm.className = 'intel-name';
+    nm.textContent = name;
+    const stats = document.createElement('span');
+    stats.className = 'intel-stats';
+    for (const p of pills) {
+      const sp = document.createElement('span');
+      sp.className = 'intel-pill' + (p.cls ? ` ${p.cls}` : '');
+      sp.textContent = p.text;
+      stats.appendChild(sp);
+    }
+    const ds = document.createElement('span');
+    ds.className = 'intel-desc';
+    ds.textContent = desc;
+    el.replaceChildren(dot, nm, stats, ds);
+  }
+  el.classList.remove('hidden');
+  return true;
+}
+
 function updateHUD() {
   if (!sim) return;
   setText('hud-blocks-label', sim.targetGids ? 'TARGETS' : 'BLOCKS');
@@ -2632,8 +3037,21 @@ function updateHUD() {
   const comboEl = $('combo');
   const showCombo = sim.combo > 1 && sim.phase === 'firing';
   setClass('combo:hidden', comboEl, 'hidden', !showCombo);
-  if (showCombo) setText('combo', `COMBO ×${sim.combo}`);
-  setClass('aim-banner:hidden', $('aim-banner'), 'hidden', spectating || !(screen === 'game' && sim.phase === 'aim' && !paused));
+  if (showCombo) {
+    setText('combo', `COMBO ×${sim.combo}`);
+    setClass('combo:t2', comboEl, 'tier-2', sim.combo >= 5 && sim.combo < 10);
+    setClass('combo:t3', comboEl, 'tier-3', sim.combo >= 10);
+    if (sim.combo !== lastComboShown) {
+      lastComboShown = sim.combo;
+      comboPopFlip = !comboPopFlip;
+      comboEl.classList.toggle('pop-a', comboPopFlip);
+      comboEl.classList.toggle('pop-b', !comboPopFlip);
+    }
+  } else {
+    lastComboShown = 0;
+  }
+  const intelShown = updateFieldIntel();
+  setClass('aim-banner:hidden', $('aim-banner'), 'hidden', spectating || intelShown || !(screen === 'game' && sim.phase === 'aim' && !paused));
   setDisabled('btn-launch:disabled', $('btn-launch'), spectating || sim.phase !== 'aim');
   const modeLocked = !!lockedAllocationFor(currentLevel);
   const isLocked = spectating || modeLocked;
@@ -2676,7 +3094,7 @@ function buildEncyclopedia() {
       card.className = 'block-card';
       const cvs = document.createElement('canvas');
       cvs.width = 128; cvs.height = 128;
-      drawBlockShape(cvs.getContext('2d'), def, 8, 8, 112, 112, { time: 0.8, hp: def.hp, maxHp: def.hp, shield: def.fx.shield || 0, seed: def.id });
+      drawBlockShape(cvs.getContext('2d'), def, 8, 8, 112, 112, { time: 0.8, hp: def.hp, maxHp: def.hp, shield: def.fx.shield || 0, armor: def.fx.armor || 0, seed: def.id });
       card.appendChild(cvs);
       const meta = [`#${def.id} ${def.family}`];
       if (!def.utility) meta.push(`HP ${def.hp}${def.fx.shield ? ` + shield ${def.fx.shield}` : ''} · ${def.score}pts`);
@@ -2961,11 +3379,28 @@ function refreshForgeUI() {
   else if (forgeProven) statusEl.textContent = '✓ Proven beatable — ready to submit!';
   else statusEl.textContent = 'Board valid. Press TEST BOARD and beat it with one burst to prove it.';
 
-  // palette selection state
+  // palette selection state & effect description
   document.querySelectorAll('.forge-pal-btn').forEach(b => {
     b.classList.toggle('selected', String(b.dataset.forgeBlock) === String(forgeSelected));
     b.disabled = forgeWaiting;
   });
+  const palDescEl = $('forge-pal-desc');
+  if (palDescEl) {
+    if (String(forgeSelected) === '.') {
+      palDescEl.innerHTML = '<strong>Eraser</strong> · Click or drag across cells to clear them (right-click also erases anytime).';
+    } else {
+      const selDef = BLOCK_MAP[Number(forgeSelected)];
+      if (selDef) {
+        const meta = selDef.utility
+          ? 'Utility'
+          : `HP ${selDef.hp}${selDef.fx.shield ? ` + S${selDef.fx.shield}` : ''}${selDef.fx.armor ? ` · Armor ${selDef.fx.armor}` : ''}`;
+        palDescEl.replaceChildren();
+        const strong = document.createElement('strong');
+        strong.textContent = `${selDef.name} (${meta})`;
+        palDescEl.append(strong, ` · ${selDef.desc} Right-click any cell to erase.`);
+      }
+    }
+  }
 
   // budget bar
   const fill = $('forge-budget-fill');
@@ -3007,7 +3442,7 @@ function refreshForgeUI() {
       if (def) {
         const cvs = document.createElement('canvas');
         cvs.width = 56; cvs.height = 56;
-        drawBlockShape(cvs.getContext('2d'), def, 3, 3, 50, 50, { time: 0.8, hp: def.hp, maxHp: def.hp, shield: def.fx.shield || 0, seed: def.id });
+        drawBlockShape(cvs.getContext('2d'), def, 3, 3, 50, 50, { time: 0.8, hp: def.hp, maxHp: def.hp, shield: def.fx.shield || 0, armor: def.fx.armor || 0, seed: def.id });
         btn.appendChild(cvs);
       } else {
         btn.textContent = '·';
@@ -3720,6 +4155,7 @@ const raceClient = new RaceClient({
         AudioSys.launchSnd();
         const startMsgs = {
           race: `Race started! First to clear ${totalStages} levels.`,
+          invasion: `Invasion started! First to purge ${totalStages} sectors.`,
           'score-rush': `Score Rush! ${totalStages} boards, one burst each.`,
           gauntlet: `Gauntlet! ${GAUNTLET_LIVES} lives — a failed burst costs a heart.`,
           'target-hunt': `Target Hunt! Kill the marked target on ${totalStages} boards.`,
@@ -3888,10 +4324,16 @@ forgeGridEl.addEventListener('pointerdown', e => {
   e.preventDefault();
   AudioSys.ensure();
   const r = +cell.dataset.r, c = +cell.dataset.c;
+  if (e.button === 2) {
+    forgeDragVal = '.';
+    placeForgeCell(r, c, '.');
+    return;
+  }
   const sel = String(forgeSelected);
   forgeDragVal = (sel !== '.' && forgeRows[r][c] === sel) ? '.' : sel;
   placeForgeCell(r, c, forgeDragVal);
 });
+forgeGridEl.addEventListener('contextmenu', e => e.preventDefault());
 forgeGridEl.addEventListener('pointermove', e => {
   if (forgeDragVal === null || forgeWaiting) return;
   const hit = document.elementFromPoint(e.clientX, e.clientY);
@@ -4298,6 +4740,13 @@ if (typeof HTMLDialogElement !== 'undefined' && !('closedBy' in HTMLDialogElemen
     let pressedOutside = false;
     dialog.addEventListener('pointerdown', (e) => { pressedOutside = outsideDialog(e, dialog); });
     dialog.addEventListener('pointerup', (e) => { if (pressedOutside && outsideDialog(e, dialog)) dialog.close(); });
+  }
+}
+
+// Accessible switch-role fallback when native <input type="checkbox" switch> is unsupported (Modern Web Guidance)
+if (typeof HTMLInputElement !== 'undefined' && !('switch' in HTMLInputElement.prototype)) {
+  for (const el of document.querySelectorAll('input[type="checkbox"][switch]')) {
+    el.setAttribute('role', 'switch');
   }
 }
 

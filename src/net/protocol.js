@@ -208,7 +208,7 @@ export function buildTargetLevelIds({ levelCount = 5, seed = 1, sorted = false, 
 
 export function sortModeStandings(players, gameMode = 'race') {
   const gm = GAME_MODES.includes(gameMode) ? gameMode : 'race';
-  if (gm === 'race') return sortRaceStandings(players);
+  if (gm === 'race' || gm === 'invasion') return sortRaceStandings(players);
   const byLastAdvance = (a, b) => (a.lastAdvanceMs || 0) - (b.lastAdvanceMs || 0);
   return [...(players || [])].sort((a, b) => {
     if (gm === 'score-rush' || gm === 'forge-duel') {

@@ -46,6 +46,16 @@ export function particleDensityScale(particlesMode) {
   return 1;
 }
 
+// Resolve independent SFX & music flags with backwards-compatible migration from
+// legacy single boolean `sound`.
+export function resolveAudioSettings(raw = {}) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const legacySound = typeof src.sound === 'boolean' ? src.sound : true;
+  const sfx = typeof src.sfx === 'boolean' ? src.sfx : legacySound;
+  const music = typeof src.music === 'boolean' ? src.music : legacySound;
+  return { sfx, music, sound: sfx || music };
+}
+
 const PROFILES = Object.freeze([
   Object.freeze({ tier: 0, dprCap: 2, particleScale: 1, twinkleStars: true, sheenEnabled: true, ribbonsEnabled: true }),
   Object.freeze({ tier: 1, dprCap: 1.5, particleScale: 0.55, twinkleStars: true, sheenEnabled: true, ribbonsEnabled: true }),

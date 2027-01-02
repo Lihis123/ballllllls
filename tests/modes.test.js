@@ -198,6 +198,13 @@ test('standings sort per mode', () => {
     { name: 'B', completedLevels: 5, score: 10, eliminated: true },
   ], 'endless-duel');
   assert.deepEqual(endless.map((p) => p.name), ['B', 'A']);
+
+  const invasion = sortModeStandings([
+    { name: 'HighScoreSlower', completedLevels: 5, finishRank: null, lastAdvanceMs: 9000, score: 99000 },
+    { name: 'WinnerFaster', completedLevels: 5, finishRank: 1, lastAdvanceMs: 7000, score: 12000 },
+    { name: 'MidRunner', completedLevels: 3, finishRank: null, lastAdvanceMs: 6000, score: 50000 },
+  ], 'invasion');
+  assert.deepEqual(invasion.map((p) => p.name), ['WinnerFaster', 'HighScoreSlower', 'MidRunner']);
 });
 
 test('roomLogic score-rush: failed boards still advance, room ends when all players finish', () => {

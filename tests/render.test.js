@@ -6,6 +6,7 @@ import {
   sanitizeGraphicsSettings,
   migrateSavedGraphicsSettings,
   particleDensityScale,
+  resolveAudioSettings,
   QualityGovernor,
 } from '../src/render/settings.js';
 import {
@@ -41,6 +42,14 @@ test('sanitizeGraphicsSettings: defaults and invalid values fall back cleanly', 
   assert.equal(particleDensityScale('normal'), 1);
   assert.equal(particleDensityScale('reduced'), 0.4);
   assert.equal(particleDensityScale('off'), 0);
+});
+
+test('resolveAudioSettings: migrates legacy sound boolean and preserves independent sfx/music', () => {
+  assert.deepEqual(resolveAudioSettings(), { sfx: true, music: true, sound: true });
+  assert.deepEqual(resolveAudioSettings({ sound: false }), { sfx: false, music: false, sound: false });
+  assert.deepEqual(resolveAudioSettings({ sound: true, music: false }), { sfx: true, music: false, sound: true });
+  assert.deepEqual(resolveAudioSettings({ sfx: false, music: true }), { sfx: false, music: true, sound: true });
+  assert.deepEqual(resolveAudioSettings({ sfx: false, music: false, sound: true }), { sfx: false, music: false, sound: false });
 });
 
 test('migrateSavedGraphicsSettings: upgrades legacy saved classic to v2 once, then preserves choice', () => {
